@@ -319,15 +319,17 @@ function route() {
   if (screen !== current || $("navItems").childElementCount === 0) {
     current = screen;
     needle = ""; $("search").value = ""; shown = PAGE;
-    supportBuilt = false;
+    supportLoaded = false;
     window.scrollTo(0, 0);
   }
   closeMenu();
   $("scrDash").hidden = screen !== "dashboard";
   $("scrList").hidden = screen === "dashboard" || screen === "support";
   $("scrSupport").hidden = screen !== "support";
+  if (screen === "support") supportView = uid || "home";
   render();
-  if (uid && screen === "reports") openReportDetail(uid); else if (uid) openDetail(uid); else closeDetail();
+  if (screen === "support") { supportView = uid || "home"; closeDetail(); }
+  else if (uid && screen === "reports") openReportDetail(uid); else if (uid) openDetail(uid); else closeDetail();
 }
 
 // ------------------------------------------------------------------ menu (hamburger drawer)
@@ -978,44 +980,51 @@ function tabModeration(u, panel) {
 // ------------------------------------------------------------------ support chat (official account)
 const SUPPORT_DEFAULTS = { name: "ZishuChat Support", username: "support", bio: "Official account of ZishuChat. Updates, tips and help.", photoUrl: "", verified: true };
 const WELCOME_DEFAULTS = [
-  "Welcome to ZishuChat! This is the official support chat. Important updates and tips will arrive here.",
-  "Privacy: your chats belong to you. We never sell your data, and you can block or report anyone from their profile.",
-  "Terms: be respectful, do not spam and do not share illegal content. Accounts that break the rules can be suspended.",
-  "Tip: long-press a message to reply, star, pin or forward it. Open Settings to change your theme, language and privacy.",
+  { text: "Welcome to ZishuChat \u{1F44B}\n\nThank you for joining. ZishuChat is a fast, private messenger built for everyday conversations with your friends, family and groups.\n\nWhat you can do:\n• Send messages, photos, voice notes and files\n• Create groups and make voice or video calls\n• Pin, star, reply to and forward messages\n• Lock private chats and customize themes in Settings\n\nThis is the official ZishuChat Support chat. Important updates, new features and help will arrive here.", image: "default" },
+  { text: "Your privacy and our terms\n\nPrivacy: your chats belong to you. We never sell your personal data or show ads based on your messages. You decide who can contact you, and you can block or report any account from its profile.\n\nTerms of use: please be respectful. Spam, harassment, scams and illegal content are not allowed, and accounts that break these rules can be suspended or banned.\n\nNeed help? Messages from this chat are official; ZishuChat will never ask for your password or verification codes.", image: "" },
 ];
+const LOGO = "assets/img/logo.png";
+const BANNER = "assets/img/welcome-banner.jpg";
 let supportCfg = null;
 let welcomeItems = [];
 let supportMsgs = [];
-let supportBuilt = false;
+let supportLoaded = false;
+let supportView = "home";
+let supportLoading = false;
+const draft = { text: "", aud: "all", image: "", picked: new Set(), search: "", filter: "all", limit: 60 };
 
 async function loadSupport() {
   const [c, w, m] = await Promise.all([getDoc(doc(db, "config", "support")), getDoc(doc(db, "config", "welcome")), getDocs(collection(db, "support_msgs"))]);
   supportCfg = { ...SUPPORT_DEFAULTS, ...(c.exists() ? c.data() : {}) };
-  welcomeItems = w.exists() && Array.isArray(w.data().items) ? w.data().items.slice() : WELCOME_DEFAULTS.slice();
+  welcomeItems = w.exists() && Array.isArray(w.data().items)
+    ? w.data().items.map((x) => typeof x === "string" ? { text: x, image: "" } : { text: x.text || "", image: x.image || "" })
+    : WELCOME_DEFAULTS.map((x) => ({ ...x }));
   supportMsgs = m.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (toDate(b.ts)?.getTime() || 0) - (toDate(a.ts)?.getTime() || 0));
+  supportLoaded = true;
 }
 
 async function renderSupport() {
-  if (supportBuilt) return;
-  supportBuilt = true;
   const body = $("supportBody");
-  body.replaceChildren(h("p", { class: "ad-muted" }, "Loading\u2026"));
-  try { await loadSupport(); }
-  catch (e) {
-    supportBuilt = false;
-    body.replaceChildren(h("p", { class: "ad-err" }, friendlyError(e)), h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => renderSupport() }, "Try again"));
-    return;
+  if (!supportLoaded) {
+    if (supportLoading) return;
+    supportLoading = true;
+    body.replaceChildren(h("p", { class: "ad-muted" }, "Loading…"));
+    try { await loadSupport(); }
+    catch (e) {
+      body.replaceChildren(h("p", { class: "ad-err" }, friendlyError(e)), h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { supportLoading = false; renderSupport(); } }, "Try again"));
+      return;
+    } finally { supportLoading = false; }
+    if (current !== "support") return;
   }
-  if (current !== "support") { supportBuilt = false; return; }
-  drawSupport();
+  $("scrSupport").querySelector(".ad-h1").textContent = { home: "Support chat", profile: "Edit support profile", welcome: "Edit welcome messages", picker: "Choose users" }[supportView] || "Support chat";
+  $("scrSupport").querySelector(".ad-muted").hidden = supportView !== "home";
+  const view = supportView === "profile" ? profileView : supportView === "welcome" ? welcomeView : supportView === "picker" ? pickerView : homeView;
+  body.replaceChildren(...[supportView !== "home" ? backBar() : null, ...view()].filter(Boolean));
 }
 
 const field = (label, el) => h("div", null, h("label", { class: "ad-label" }, label), el);
-
-function drawSupport() {
-  const body = $("supportBody");
-  body.replaceChildren(profileCard(), sendCard(), welcomeCard(), historyCard());
-}
+const backBar = () => h("div", { class: "ad-backbar" }, h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { location.hash = "#/support"; } }, "← Back to Support chat"));
+const imgSrc = (v, fallback) => (v === "default" ? BANNER : v) || fallback;
 
 function tickSvg() {
   const ns = "http://www.w3.org/2000/svg";
@@ -1031,28 +1040,167 @@ function tickSvg() {
   return s;
 }
 
-function profileCard() {
+// ---- pictures from the gallery: shrunk in the browser and stored inside the Firestore document (no outside file host needed)
+function compressImage(img, max, square, limit) {
+  let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+  if (square) { const s = Math.min(sw, sh); sx = (sw - s) / 2; sy = (sh - s) / 2; sw = s; sh = s; }
+  let scale = Math.min(1, max / Math.max(sw, sh));
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const cw = Math.max(1, Math.round(sw * scale)), ch = Math.max(1, Math.round(sh * scale));
+    const cv = document.createElement("canvas");
+    cv.width = cw; cv.height = ch;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
+    for (const q of [0.85, 0.72, 0.6]) { const d = cv.toDataURL("image/jpeg", q); if (d.length <= limit) return d; }
+    scale *= 0.8;
+  }
+  throw new Error("too big");
+}
+function pickImage(max, square, limit) {
+  return new Promise((resolve) => {
+    const inp = h("input", { type: "file", accept: "image/*", style: "display:none" });
+    inp.addEventListener("change", () => {
+      const f = inp.files && inp.files[0];
+      inp.remove();
+      if (!f) { resolve(null); return; }
+      if (!/^image\//.test(f.type)) { toast("Choose an image file", true); resolve(null); return; }
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); try { resolve(compressImage(img, max, square, limit)); } catch (e) { toast("This image is too large", true); resolve(null); } };
+      img.onerror = () => { URL.revokeObjectURL(url); toast("Could not read this image", true); resolve(null); };
+      img.src = url;
+    });
+    document.body.append(inp);
+    inp.click();
+  });
+}
+
+// ---- home
+function homeView() {
   const c = supportCfg;
+  const prevName = h("b", null, c.name, c.verified ? tickSvg() : null);
+  const account = h("article", { class: "ad-card ad-pad ad-sup" },
+    h("h2", { class: "ad-h2" }, "Support account"),
+    h("div", { class: "ad-prev" }, h("img", { class: "ad-prev-av", alt: "", src: imgSrc(c.photoUrl, LOGO), onerror: (e) => { e.target.src = LOGO; } }),
+      h("div", { class: "ad-prev-t" }, h("div", { class: "ad-prev-n" }, prevName), h("span", { class: "ad-muted ad-small" }, "@" + c.username + " · " + (c.verified ? "blue tick equipped" : "no blue tick")))),
+    c.bio ? h("p", { class: "ad-muted ad-small", style: "margin:0 0 12px" }, c.bio) : null,
+    h("div", { class: "ad-actions" },
+      h("a", { class: "ad-btn ad-btn-brand", href: "#/support/profile" }, "Edit support profile"),
+      h("a", { class: "ad-btn ad-btn-line", href: "#/support/welcome" }, "Edit welcome messages (" + welcomeItems.length + ")")));
+  return [account, sendCard(), historyCard()];
+}
+
+function sendCard() {
+  const text = h("textarea", { maxlength: "1500", placeholder: "Write the message users will receive from ZishuChat Support…", rows: "5" });
+  text.value = draft.text;
+  text.addEventListener("input", () => { draft.text = text.value; });
+  const imgBox = h("div", { class: "ad-imgbox" });
+  function drawImg() {
+    imgBox.replaceChildren(draft.image
+      ? h("div", { class: "ad-attach" }, h("img", { src: draft.image, alt: "" }), h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { draft.image = ""; drawImg(); } }, "Remove image"))
+      : h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: async () => { const d = await pickImage(1280, false, 650000); if (d) { draft.image = d; drawImg(); } } }, "Attach image from gallery"));
+  }
+  drawImg();
+  const aud = h("select", null, h("option", { value: "all" }, "All users"), h("option", { value: "some" }, "Selected users"));
+  aud.value = draft.aud;
+  const pickRow = h("div", { class: "ad-pickrow" });
+  function drawPickRow() {
+    pickRow.hidden = draft.aud !== "some";
+    const names = [...draft.picked].map((id) => nameOf(users.get(id))).slice(0, 4);
+    pickRow.replaceChildren(
+      h("div", { class: "ad-pickinfo" }, h("b", null, draft.picked.size ? draft.picked.size + " user" + (draft.picked.size === 1 ? "" : "s") + " selected" : "No users selected"),
+        draft.picked.size ? h("span", { class: "ad-muted ad-small" }, names.join(", ") + (draft.picked.size > 4 ? " +" + (draft.picked.size - 4) + " more" : "")) : null),
+      h("a", { class: "ad-btn ad-btn-line", href: "#/support/picker" }, draft.picked.size ? "Change" : "Choose users"));
+    send.textContent = draft.aud === "all" ? "Send to all users" : "Send to " + draft.picked.size + " user" + (draft.picked.size === 1 ? "" : "s");
+  }
+  const send = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Send");
+  aud.addEventListener("change", () => { draft.aud = aud.value; drawPickRow(); });
+  send.addEventListener("click", async () => {
+    const t = draft.text.trim();
+    if (!t && !draft.image) { toast("Write a message or attach an image", true); return; }
+    const some = draft.aud === "some";
+    if (some && draft.picked.size === 0) { toast("Choose at least one user", true); return; }
+    if (some && draft.picked.size > 500) { toast("Choose at most 500 users at a time", true); return; }
+    if (!confirm(some ? "Send this message to " + draft.picked.size + " selected user(s)?" : "Send this message to ALL users (" + users.size + " accounts)?")) return;
+    send.disabled = true;
+    try {
+      const ref = doc(collection(db, "support_msgs"));
+      const data = { text: t, audience: draft.aud, ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" };
+      if (draft.image) data.image = draft.image;
+      if (some) data.uids = [...draft.picked];
+      await setDoc(ref, data);
+      supportMsgs.unshift({ id: ref.id, ...data, ts: new Date() });
+      draft.text = ""; draft.image = ""; draft.picked = new Set();
+      toast("Message sent");
+      renderSupport();
+    } catch (e) { toast(friendlyError(e), true); send.disabled = false; }
+  });
+  drawPickRow();
+  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Send a message"),
+    h("p", { class: "ad-muted ad-small" }, "It appears in the support chat of the chosen users. Users cannot reply, delete or block it."),
+    h("div", { class: "ad-form" }, field("Message", text), field("Image (optional)", imgBox), field("Send to", aud), pickRow, h("div", { class: "ad-actions" }, send)));
+}
+
+function historyCard() {
+  const rows = supportMsgs.map((m) => {
+    const body = h("div", { class: "ad-sup-text" });
+    const drawBody = () => body.replaceChildren(m.image ? h("img", { class: "ad-sup-img", src: imgSrc(m.image), alt: "" }) : null, m.text || null);
+    drawBody();
+    const who = m.audience === "all" ? "All users" : (Array.isArray(m.uids) ? m.uids.length : 0) + " selected user(s)";
+    const edit = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Edit text");
+    const del = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Delete");
+    const row = h("div", { class: "ad-sup-row" }, body, h("div", { class: "ad-muted ad-small" }, who + " · " + fmt(toDate(m.ts))), h("div", { class: "ad-actions" }, edit, del));
+    edit.addEventListener("click", () => {
+      const ta = h("textarea", { maxlength: "1500", rows: "4" }); ta.value = m.text || "";
+      const ok = h("button", { class: "ad-btn ad-btn-brand ad-sm", type: "button" }, "Save");
+      const no = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Cancel");
+      body.replaceChildren(ta, h("div", { class: "ad-actions", style: "margin-top:8px" }, ok, no));
+      no.addEventListener("click", drawBody);
+      ok.addEventListener("click", async () => {
+        const t = ta.value.trim();
+        if (!t && !m.image) return;
+        ok.disabled = true;
+        try { await updateDoc(doc(db, "support_msgs", m.id), { text: t }); m.text = t; drawBody(); toast("Message updated"); }
+        catch (e) { toast(friendlyError(e), true); ok.disabled = false; }
+      });
+    });
+    del.addEventListener("click", async () => {
+      if (!confirm("Delete this message for everyone who received it?")) return;
+      try { await deleteDoc(doc(db, "support_msgs", m.id)); supportMsgs = supportMsgs.filter((x) => x.id !== m.id); row.remove(); toast("Message deleted"); }
+      catch (e) { toast(friendlyError(e), true); }
+    });
+    return row;
+  });
+  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Sent messages"),
+    rows.length ? h("div", null, rows) : h("p", { class: "ad-muted" }, "Nothing sent yet."));
+}
+
+// ---- edit support profile
+function profileView() {
+  const c = supportCfg;
+  let photo = c.photoUrl || "";
   const name = h("input", { type: "text", maxlength: "40", value: c.name });
   const user = h("input", { type: "text", maxlength: "30", value: c.username, autocapitalize: "off", autocomplete: "off" });
-  const bio = h("textarea", { maxlength: "300" }); bio.value = c.bio || "";
-  const photo = h("input", { type: "url", placeholder: "https://… (empty = ZishuChat logo)", value: c.photoUrl || "" });
+  const bio = h("textarea", { maxlength: "300", rows: "3" }); bio.value = c.bio || "";
   const prevName = h("b", null);
   const prevSub = h("span", { class: "ad-muted ad-small" });
-  const prevImg = h("img", { class: "ad-prev-av", alt: "", src: "assets/img/logo.png" });
-  const prevRow = h("div", { class: "ad-prev" }, prevImg, h("div", { class: "ad-prev-t" }, h("div", { class: "ad-prev-n" }, prevName), prevSub));
+  const prevImg = h("img", { class: "ad-prev-av", alt: "", src: LOGO });
   const tickBtn = h("button", { class: "ad-btn ad-btn-line", type: "button" });
   const save = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Save profile");
+  const logoBtns = h("div", { class: "ad-actions" });
   const cleanUser = () => user.value.trim().replace(/^@+/, "").replace(/\s+/g, "").toLowerCase();
   function preview() {
-    prevName.textContent = name.value.trim() || SUPPORT_DEFAULTS.name;
-    if (c.verified) prevName.append(" ", tickSvg());
-    prevSub.textContent = "@" + (cleanUser() || SUPPORT_DEFAULTS.username) + " \u00b7 official account";
-    prevImg.src = photo.value.trim() || "assets/img/logo.png";
-    tickBtn.textContent = c.verified ? "Blue tick: equipped \u2014 tap to unequip" : "Blue tick: not equipped \u2014 tap to equip";
+    prevName.replaceChildren(name.value.trim() || SUPPORT_DEFAULTS.name, c.verified ? tickSvg() : "");
+    prevSub.textContent = "@" + (cleanUser() || SUPPORT_DEFAULTS.username) + " · official account";
+    prevImg.src = photo || LOGO;
+    tickBtn.textContent = c.verified ? "Blue tick: equipped — tap to unequip" : "Blue tick: not equipped — tap to equip";
+    logoBtns.replaceChildren(
+      h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: async () => { const d = await pickImage(320, true, 90000); if (d) { photo = d; preview(); } } }, "Choose logo from gallery"),
+      photo ? h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { photo = ""; preview(); } }, "Use default logo") : null);
   }
-  [name, user, photo].forEach((el) => el.addEventListener("input", preview));
-  prevImg.addEventListener("error", () => { prevImg.src = "assets/img/logo.png"; });
+  [name, user].forEach((el) => el.addEventListener("input", preview));
+  prevImg.addEventListener("error", () => { prevImg.src = LOGO; });
   tickBtn.addEventListener("click", async () => {
     tickBtn.disabled = true;
     try {
@@ -1066,10 +1214,10 @@ function profileCard() {
   save.addEventListener("click", async () => {
     const un = cleanUser();
     if (!name.value.trim()) { toast("Enter a name", true); return; }
-    if (!/^[a-z0-9_.]{3,30}$/.test(un)) { toast("Username: 3\u201330 letters, numbers, _ or .", true); return; }
+    if (!/^[a-z0-9_.]{3,30}$/.test(un)) { toast("Username: 3–30 letters, numbers, _ or .", true); return; }
     save.disabled = true;
     try {
-      const data = { name: name.value.trim(), username: un, bio: bio.value.trim(), photoUrl: photo.value.trim(), verified: !!c.verified, updatedAt: serverTimestamp(), byEmail: me.email || "" };
+      const data = { name: name.value.trim(), username: un, bio: bio.value.trim(), photoUrl: photo, verified: !!c.verified, updatedAt: serverTimestamp(), byEmail: me.email || "" };
       await setDoc(doc(db, "config", "support"), data, { merge: true });
       Object.assign(c, data); user.value = un; preview();
       toast("Support profile saved. Users see it within seconds.");
@@ -1077,79 +1225,38 @@ function profileCard() {
     save.disabled = false;
   });
   preview();
-  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Profile"),
-    h("p", { class: "ad-muted ad-small" }, "This is what users see in their chat list and when they open the profile of the support chat."),
-    prevRow,
-    h("div", { class: "ad-form" }, field("Name", name), field("Username", user), field("Bio", bio), field("Photo link", photo),
-      h("div", { class: "ad-actions" }, tickBtn, save)));
+  return [h("article", { class: "ad-card ad-pad ad-sup" },
+    h("p", { class: "ad-muted ad-small" }, "This is what users see in their chat list and on the profile of the support chat."),
+    h("div", { class: "ad-prev" }, prevImg, h("div", { class: "ad-prev-t" }, h("div", { class: "ad-prev-n" }, prevName), prevSub)),
+    h("div", { class: "ad-form" }, field("Logo", logoBtns), field("Name", name), field("Username", user), field("Bio", bio), h("div", { class: "ad-actions" }, tickBtn, save)))];
 }
 
-function sendCard() {
-  const text = h("textarea", { maxlength: "1000", placeholder: "Write the message users will receive from ZishuChat Support\u2026", rows: "4" });
-  const aud = h("select", null, h("option", { value: "all" }, "All users"), h("option", { value: "some" }, "Selected users"));
-  const picked = new Map();
-  const find = h("input", { type: "search", placeholder: "Search a user by name or @username" });
-  const results = h("div", { class: "ad-list ad-pick" });
-  const chips = h("div", { class: "ad-chips ad-picked" });
-  const pickBox = h("div", { class: "ad-form" }, find, results, chips);
-  pickBox.hidden = true;
-  const send = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Send message");
-  function drawPicked() {
-    chips.replaceChildren(...[...picked.values()].map((u) => h("button", { class: "ad-chip", type: "button", title: "Remove", onclick: () => { picked.delete(u.uid); drawPicked(); } }, nameOf(u) + " \u00d7")));
-    send.textContent = aud.value === "all" ? "Send to all users" : "Send to " + picked.size + " user" + (picked.size === 1 ? "" : "s");
-  }
-  function drawResults() {
-    const q = find.value.trim().toLowerCase().replace(/^@/, "");
-    if (!q) { results.replaceChildren(); return; }
-    const hits = [...users.values()].filter((u) => !picked.has(u.uid) && [u.name, u.username, u.uid].filter(Boolean).join(" ").toLowerCase().includes(q)).slice(0, 8);
-    results.replaceChildren(...(hits.length ? hits.map((u) => h("button", { class: "ad-row", type: "button", onclick: () => { picked.set(u.uid, u); find.value = ""; drawResults(); drawPicked(); } },
-      h("span", { class: "ad-who" }, h("b", null, nameOf(u)), h("span", { class: "ad-muted ad-small" }, "@" + (u.username || "")))) ) : [h("p", { class: "ad-muted ad-small" }, "No user found.")]));
-  }
-  find.addEventListener("input", drawResults);
-  aud.addEventListener("change", () => { pickBox.hidden = aud.value === "all"; drawPicked(); });
-  send.addEventListener("click", async () => {
-    const t = text.value.trim();
-    if (!t) { toast("Write a message first", true); return; }
-    const some = aud.value === "some";
-    if (some && picked.size === 0) { toast("Choose at least one user", true); return; }
-    if (some && picked.size > 500) { toast("Choose at most 500 users at a time", true); return; }
-    if (!confirm(some ? "Send this message to " + picked.size + " selected user(s)?" : "Send this message to ALL users (" + users.size + " accounts)?")) return;
-    send.disabled = true;
-    try {
-      const ref = doc(collection(db, "support_msgs"));
-      const data = { text: t, audience: aud.value, ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" };
-      if (some) data.uids = [...picked.keys()];
-      await setDoc(ref, data);
-      supportMsgs.unshift({ id: ref.id, ...data, ts: new Date() });
-      text.value = ""; picked.clear(); drawPicked();
-      $("supportHistory")?.replaceWith(historyCard());
-      toast("Message sent");
-    } catch (e) { toast(friendlyError(e), true); }
-    send.disabled = false;
-  });
-  drawPicked();
-  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Send a message"),
-    h("p", { class: "ad-muted ad-small" }, "It appears in the support chat of the chosen users. Users cannot reply, delete or block it. Messages sent to everyone are shown to accounts created before and after, but only from their sign-up date onwards."),
-    h("div", { class: "ad-form" }, field("Message", text), field("Send to", aud), pickBox, h("div", { class: "ad-actions" }, send)));
-}
-
-function welcomeCard() {
+// ---- edit welcome messages
+function welcomeView() {
   const box = h("div", { class: "ad-form" });
   const save = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Save welcome messages");
   const add = h("button", { class: "ad-btn ad-btn-line", type: "button" }, "+ Add message");
   const reset = h("button", { class: "ad-btn ad-btn-line", type: "button" }, "Restore defaults");
   function draw() {
-    box.replaceChildren(...welcomeItems.map((t, i) => {
-      const ta = h("textarea", { maxlength: "1000", rows: "3" }); ta.value = t;
-      ta.addEventListener("input", () => { welcomeItems[i] = ta.value; });
-      return h("div", { class: "ad-wel" }, h("label", { class: "ad-label" }, "Message " + (i + 1)), ta,
-        h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { welcomeItems.splice(i, 1); draw(); } }, "Remove"));
+    box.replaceChildren(...welcomeItems.map((it, i) => {
+      const ta = h("textarea", { maxlength: "1500", rows: "8" }); ta.value = it.text;
+      ta.addEventListener("input", () => { it.text = ta.value; });
+      const pic = h("div", { class: "ad-imgbox" });
+      const drawPic = () => pic.replaceChildren(
+        it.image ? h("div", { class: "ad-attach" }, h("img", { src: imgSrc(it.image), alt: "" })) : h("p", { class: "ad-muted ad-small", style: "margin:0" }, "No image"),
+        h("div", { class: "ad-actions", style: "margin-top:8px" },
+          h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: async () => { const d = await pickImage(1280, false, 650000); if (d) { it.image = d; drawPic(); } } }, it.image ? "Change image" : "Choose image"),
+          h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { it.image = "default"; drawPic(); } }, "Use ZishuChat banner"),
+          it.image ? h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { it.image = ""; drawPic(); } }, "Remove image") : null));
+      drawPic();
+      return h("div", { class: "ad-wel" }, h("label", { class: "ad-label" }, "Message " + (i + 1)), pic, ta,
+        h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { welcomeItems.splice(i, 1); draw(); } }, "Remove this message"));
     }));
   }
-  add.addEventListener("click", () => { welcomeItems.push(""); draw(); });
-  reset.addEventListener("click", () => { welcomeItems = WELCOME_DEFAULTS.slice(); draw(); });
+  add.addEventListener("click", () => { welcomeItems.push({ text: "", image: "" }); draw(); });
+  reset.addEventListener("click", () => { if (confirm("Replace the current welcome messages with the defaults?")) { welcomeItems = WELCOME_DEFAULTS.map((x) => ({ ...x })); draw(); } });
   save.addEventListener("click", async () => {
-    const items = welcomeItems.map((x) => x.trim()).filter(Boolean);
+    const items = welcomeItems.map((x) => ({ text: x.text.trim(), image: x.image || "" })).filter((x) => x.text || x.image);
     save.disabled = true;
     try {
       await setDoc(doc(db, "config", "welcome"), { items, updatedAt: serverTimestamp(), byEmail: me.email || "" });
@@ -1159,40 +1266,51 @@ function welcomeCard() {
     save.disabled = false;
   });
   draw();
-  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Welcome messages"),
-    h("p", { class: "ad-muted ad-small" }, "Every new account gets these automatically, in this order (welcome, privacy policy, terms, tips). Editing them changes them for everyone."),
-    box, h("div", { class: "ad-actions", style: "margin-top:12px" }, add, reset, save));
+  return [h("article", { class: "ad-card ad-pad ad-sup" },
+    h("p", { class: "ad-muted ad-small" }, "Every new account receives these automatically, in this order. Each message can carry an image. Editing them changes them for everyone."),
+    box, h("div", { class: "ad-actions", style: "margin-top:12px" }, add, reset, save))];
 }
 
-function historyCard() {
-  const rows = supportMsgs.map((m) => {
-    const body = h("div", { class: "ad-sup-text" }, m.text);
-    const who = m.audience === "all" ? "All users" : (Array.isArray(m.uids) ? m.uids.length : 0) + " selected user(s)";
-    const edit = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Edit");
-    const del = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Delete");
-    const row = h("div", { class: "ad-sup-row" }, body, h("div", { class: "ad-muted ad-small" }, who + " \u00b7 " + fmt(toDate(m.ts))), h("div", { class: "ad-actions" }, edit, del));
-    edit.addEventListener("click", () => {
-      const ta = h("textarea", { maxlength: "1000", rows: "3" }); ta.value = m.text;
-      const ok = h("button", { class: "ad-btn ad-btn-brand ad-sm", type: "button" }, "Save");
-      const no = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Cancel");
-      body.replaceChildren(ta, h("div", { class: "ad-actions", style: "margin-top:8px" }, ok, no));
-      no.addEventListener("click", () => body.replaceChildren(m.text));
-      ok.addEventListener("click", async () => {
-        const t = ta.value.trim();
-        if (!t) return;
-        ok.disabled = true;
-        try { await updateDoc(doc(db, "support_msgs", m.id), { text: t }); m.text = t; body.replaceChildren(t); toast("Message updated"); }
-        catch (e) { toast(friendlyError(e), true); ok.disabled = false; }
-      });
-    });
-    del.addEventListener("click", async () => {
-      if (!confirm("Delete this message for everyone who received it?")) return;
-      try { await deleteDoc(doc(db, "support_msgs", m.id)); supportMsgs = supportMsgs.filter((x) => x.id !== m.id); row.remove(); toast("Message deleted"); }
-      catch (e) { toast(friendlyError(e), true); }
-    });
-    return row;
-  });
-  const card = h("article", { class: "ad-card ad-pad ad-sup", id: "supportHistory" }, h("h2", { class: "ad-h2" }, "Sent messages"),
-    rows.length ? h("div", null, rows) : h("p", { class: "ad-muted" }, "Nothing sent yet."));
-  return card;
+// ---- user picker
+function pickerView() {
+  const all = [...users.values()].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  const search = h("input", { type: "search", class: "ad-search", placeholder: "Search name, @username, email or phone", autocomplete: "off", value: draft.search });
+  const chips = h("div", { class: "ad-chips", role: "tablist" });
+  const list = h("div", { class: "ad-list ad-pickerlist" });
+  const more = h("div", { class: "ad-center-t" });
+  const bar = h("div", { class: "ad-pickbar" });
+  const match = (u) => {
+    if (draft.filter === "selected" && !draft.picked.has(u.uid)) return false;
+    if (draft.filter === "online" && !u.online) return false;
+    if (draft.filter === "new" && !isNew(u, 7 * DAY)) return false;
+    const q = draft.search.trim().toLowerCase().replace(/^@/, "");
+    if (!q) return true;
+    const a = u.account || {};
+    return [u.name, u.username, a.email, a.phone, u.uid].filter(Boolean).join(" ").toLowerCase().includes(q);
+  };
+  function row(u) {
+    const on = draft.picked.has(u.uid);
+    const a = u.account || {};
+    return h("button", { class: "ad-row ad-pickrow2" + (on ? " on" : ""), type: "button", role: "checkbox", "aria-checked": String(on), onclick: () => { if (on) draft.picked.delete(u.uid); else draft.picked.add(u.uid); draw(); } },
+      h("span", { class: "ad-check" + (on ? " on" : "") }, on ? "✓" : ""),
+      avatar(u),
+      h("div", { class: "ad-who" }, h("b", null, nameOf(u)), h("span", null, (u.username ? "@" + u.username : "") + (a.email ? " · " + a.email : ""))),
+      u.online ? h("small", { class: "ad-side" }, h("i", { class: "ad-dot" }), "Online") : null);
+  }
+  function draw() {
+    const defs = [["all", "All (" + all.length + ")"], ["selected", "Selected (" + draft.picked.size + ")"], ["online", "Online"], ["new", "New (7 days)"]];
+    chips.replaceChildren(...defs.map(([k, label]) => h("button", { class: "ad-chip", role: "tab", type: "button", "aria-selected": String(draft.filter === k), onclick: () => { draft.filter = k; draft.limit = 60; draw(); } }, label)));
+    const rows = all.filter(match);
+    list.replaceChildren(...(rows.length ? rows.slice(0, draft.limit).map(row) : [h("p", { class: "ad-muted ad-center-t" }, "No users match.")]));
+    more.replaceChildren(rows.length > draft.limit ? h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { draft.limit += 60; draw(); } }, "Show more (" + (rows.length - draft.limit) + " left)") : "");
+    bar.replaceChildren(
+      h("div", { class: "ad-pickbar-l" }, h("b", null, draft.picked.size + " selected"),
+        h("span", { class: "ad-muted ad-small" }, rows.length + " shown")),
+      h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { rows.forEach((u) => draft.picked.add(u.uid)); draw(); } }, "Select shown"),
+      h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { draft.picked.clear(); draw(); } }, "Clear"),
+      h("button", { class: "ad-btn ad-btn-brand", type: "button", onclick: () => { draft.aud = "some"; location.hash = "#/support"; } }, "Done"));
+  }
+  search.addEventListener("input", () => { draft.search = search.value; draft.limit = 60; draw(); });
+  draw();
+  return [h("article", { class: "ad-card ad-pad ad-sup ad-picker" }, search, chips, list, more), bar];
 }
