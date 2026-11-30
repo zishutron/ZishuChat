@@ -271,6 +271,7 @@ const ICONS = {
   plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
   arrow: "M9 6l6 6-6 6",
   flag: "M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z",
+  support: "M12 2a8 8 0 0 0-8 8v6a3 3 0 0 0 3 3h2v-7H6v-2a6 6 0 0 1 12 0v2h-3v7h4v1h-5v2h5a2 2 0 0 0 2-2v-9a8 8 0 0 0-8-8z",
 };
 function icon(name, size) {
   const ns = "http://www.w3.org/2000/svg";
@@ -292,6 +293,7 @@ const SCREENS = {
   suspended: { title: "Suspended users", icon: "suspended", menu: true, pred: (u) => statusOf(u.uid) === "suspended", empty: "Nobody is suspended." },
   banned: { title: "Banned users", icon: "banned", menu: true, pred: (u) => statusOf(u.uid) === "banned", empty: "Nobody is banned." },
   reports: { title: "Reports", icon: "flag", menu: true, pred: () => true, empty: "No reports here." },
+  support: { title: "Support chat", icon: "support", menu: true },
   new1: { title: "New users · last 24 hours", pred: (u) => isNew(u, DAY), empty: "Nobody joined in the last 24 hours." },
   new7: { title: "New users · last 7 days", pred: (u) => isNew(u, 7 * DAY), empty: "Nobody joined in the last 7 days." },
 };
@@ -317,11 +319,13 @@ function route() {
   if (screen !== current || $("navItems").childElementCount === 0) {
     current = screen;
     needle = ""; $("search").value = ""; shown = PAGE;
+    supportBuilt = false;
     window.scrollTo(0, 0);
   }
   closeMenu();
   $("scrDash").hidden = screen !== "dashboard";
-  $("scrList").hidden = screen === "dashboard";
+  $("scrList").hidden = screen === "dashboard" || screen === "support";
+  $("scrSupport").hidden = screen !== "support";
   render();
   if (uid && screen === "reports") openReportDetail(uid); else if (uid) openDetail(uid); else closeDetail();
 }
@@ -609,6 +613,7 @@ function updateInfo(n) {
 function render() {
   menu();
   if (current === "dashboard") { stats(); rangeChips(); newest(); charts(); }
+  else if (current === "support") renderSupport();
   else renderList();
 }
 
@@ -967,4 +972,227 @@ function tabModeration(u, panel) {
       h("div", { class: "ad-actions" }, bSus, bBan, bRes),
       h("p", { class: "ad-note" }, "A suspended or banned user sees an “Account suspended” screen instead of the app, and the server stops accepting their messages and calls. " +
         "Their chats and profile stay as they are. Restore access removes the restriction at once.")));
+}
+
+
+// ------------------------------------------------------------------ support chat (official account)
+const SUPPORT_DEFAULTS = { name: "ZishuChat Support", username: "support", bio: "Official account of ZishuChat. Updates, tips and help.", photoUrl: "", verified: true };
+const WELCOME_DEFAULTS = [
+  "Welcome to ZishuChat! This is the official support chat. Important updates and tips will arrive here.",
+  "Privacy: your chats belong to you. We never sell your data, and you can block or report anyone from their profile.",
+  "Terms: be respectful, do not spam and do not share illegal content. Accounts that break the rules can be suspended.",
+  "Tip: long-press a message to reply, star, pin or forward it. Open Settings to change your theme, language and privacy.",
+];
+let supportCfg = null;
+let welcomeItems = [];
+let supportMsgs = [];
+let supportBuilt = false;
+
+async function loadSupport() {
+  const [c, w, m] = await Promise.all([getDoc(doc(db, "config", "support")), getDoc(doc(db, "config", "welcome")), getDocs(collection(db, "support_msgs"))]);
+  supportCfg = { ...SUPPORT_DEFAULTS, ...(c.exists() ? c.data() : {}) };
+  welcomeItems = w.exists() && Array.isArray(w.data().items) ? w.data().items.slice() : WELCOME_DEFAULTS.slice();
+  supportMsgs = m.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (toDate(b.ts)?.getTime() || 0) - (toDate(a.ts)?.getTime() || 0));
+}
+
+async function renderSupport() {
+  if (supportBuilt) return;
+  supportBuilt = true;
+  const body = $("supportBody");
+  body.replaceChildren(h("p", { class: "ad-muted" }, "Loading\u2026"));
+  try { await loadSupport(); }
+  catch (e) {
+    supportBuilt = false;
+    body.replaceChildren(h("p", { class: "ad-err" }, friendlyError(e)), h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => renderSupport() }, "Try again"));
+    return;
+  }
+  if (current !== "support") { supportBuilt = false; return; }
+  drawSupport();
+}
+
+const field = (label, el) => h("div", null, h("label", { class: "ad-label" }, label), el);
+
+function drawSupport() {
+  const body = $("supportBody");
+  body.replaceChildren(profileCard(), sendCard(), welcomeCard(), historyCard());
+}
+
+function tickSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(ns, "svg");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("width", "18"); s.setAttribute("height", "18"); s.setAttribute("class", "ad-tick"); s.setAttribute("aria-label", "Verified");
+  const a = document.createElementNS(ns, "path");
+  a.setAttribute("d", "M23 12l-2.44-2.79.34-3.69-3.61-.82-1.89-3.2L12 2.96 8.6 1.5 6.71 4.69 3.1 5.5l.34 3.7L1 12l2.44 2.79-.34 3.7 3.61.82L8.6 22.5l3.4-1.47 3.4 1.46 1.89-3.19 3.61-.82-.34-3.69z");
+  a.setAttribute("fill", "#1D9BF0");
+  const b = document.createElementNS(ns, "path");
+  b.setAttribute("d", "M10.09 16.72l-3.8-3.81 1.48-1.48 2.32 2.33 5.85-5.87 1.48 1.48z");
+  b.setAttribute("fill", "#fff");
+  s.append(a, b);
+  return s;
+}
+
+function profileCard() {
+  const c = supportCfg;
+  const name = h("input", { type: "text", maxlength: "40", value: c.name });
+  const user = h("input", { type: "text", maxlength: "30", value: c.username, autocapitalize: "off", autocomplete: "off" });
+  const bio = h("textarea", { maxlength: "300" }); bio.value = c.bio || "";
+  const photo = h("input", { type: "url", placeholder: "https://… (empty = ZishuChat logo)", value: c.photoUrl || "" });
+  const prevName = h("b", null);
+  const prevSub = h("span", { class: "ad-muted ad-small" });
+  const prevImg = h("img", { class: "ad-prev-av", alt: "", src: "assets/img/logo.png" });
+  const prevRow = h("div", { class: "ad-prev" }, prevImg, h("div", { class: "ad-prev-t" }, h("div", { class: "ad-prev-n" }, prevName), prevSub));
+  const tickBtn = h("button", { class: "ad-btn ad-btn-line", type: "button" });
+  const save = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Save profile");
+  const cleanUser = () => user.value.trim().replace(/^@+/, "").replace(/\s+/g, "").toLowerCase();
+  function preview() {
+    prevName.textContent = name.value.trim() || SUPPORT_DEFAULTS.name;
+    if (c.verified) prevName.append(" ", tickSvg());
+    prevSub.textContent = "@" + (cleanUser() || SUPPORT_DEFAULTS.username) + " \u00b7 official account";
+    prevImg.src = photo.value.trim() || "assets/img/logo.png";
+    tickBtn.textContent = c.verified ? "Blue tick: equipped \u2014 tap to unequip" : "Blue tick: not equipped \u2014 tap to equip";
+  }
+  [name, user, photo].forEach((el) => el.addEventListener("input", preview));
+  prevImg.addEventListener("error", () => { prevImg.src = "assets/img/logo.png"; });
+  tickBtn.addEventListener("click", async () => {
+    tickBtn.disabled = true;
+    try {
+      const v = !c.verified;
+      await setDoc(doc(db, "config", "support"), { verified: v, updatedAt: serverTimestamp(), byEmail: me.email || "" }, { merge: true });
+      c.verified = v; preview();
+      toast(v ? "Blue tick equipped" : "Blue tick removed");
+    } catch (e) { toast(friendlyError(e), true); }
+    tickBtn.disabled = false;
+  });
+  save.addEventListener("click", async () => {
+    const un = cleanUser();
+    if (!name.value.trim()) { toast("Enter a name", true); return; }
+    if (!/^[a-z0-9_.]{3,30}$/.test(un)) { toast("Username: 3\u201330 letters, numbers, _ or .", true); return; }
+    save.disabled = true;
+    try {
+      const data = { name: name.value.trim(), username: un, bio: bio.value.trim(), photoUrl: photo.value.trim(), verified: !!c.verified, updatedAt: serverTimestamp(), byEmail: me.email || "" };
+      await setDoc(doc(db, "config", "support"), data, { merge: true });
+      Object.assign(c, data); user.value = un; preview();
+      toast("Support profile saved. Users see it within seconds.");
+    } catch (e) { toast(friendlyError(e), true); }
+    save.disabled = false;
+  });
+  preview();
+  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Profile"),
+    h("p", { class: "ad-muted ad-small" }, "This is what users see in their chat list and when they open the profile of the support chat."),
+    prevRow,
+    h("div", { class: "ad-form" }, field("Name", name), field("Username", user), field("Bio", bio), field("Photo link", photo),
+      h("div", { class: "ad-actions" }, tickBtn, save)));
+}
+
+function sendCard() {
+  const text = h("textarea", { maxlength: "1000", placeholder: "Write the message users will receive from ZishuChat Support\u2026", rows: "4" });
+  const aud = h("select", null, h("option", { value: "all" }, "All users"), h("option", { value: "some" }, "Selected users"));
+  const picked = new Map();
+  const find = h("input", { type: "search", placeholder: "Search a user by name or @username" });
+  const results = h("div", { class: "ad-list ad-pick" });
+  const chips = h("div", { class: "ad-chips ad-picked" });
+  const pickBox = h("div", { class: "ad-form" }, find, results, chips);
+  pickBox.hidden = true;
+  const send = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Send message");
+  function drawPicked() {
+    chips.replaceChildren(...[...picked.values()].map((u) => h("button", { class: "ad-chip", type: "button", title: "Remove", onclick: () => { picked.delete(u.uid); drawPicked(); } }, nameOf(u) + " \u00d7")));
+    send.textContent = aud.value === "all" ? "Send to all users" : "Send to " + picked.size + " user" + (picked.size === 1 ? "" : "s");
+  }
+  function drawResults() {
+    const q = find.value.trim().toLowerCase().replace(/^@/, "");
+    if (!q) { results.replaceChildren(); return; }
+    const hits = [...users.values()].filter((u) => !picked.has(u.uid) && [u.name, u.username, u.uid].filter(Boolean).join(" ").toLowerCase().includes(q)).slice(0, 8);
+    results.replaceChildren(...(hits.length ? hits.map((u) => h("button", { class: "ad-row", type: "button", onclick: () => { picked.set(u.uid, u); find.value = ""; drawResults(); drawPicked(); } },
+      h("span", { class: "ad-who" }, h("b", null, nameOf(u)), h("span", { class: "ad-muted ad-small" }, "@" + (u.username || "")))) ) : [h("p", { class: "ad-muted ad-small" }, "No user found.")]));
+  }
+  find.addEventListener("input", drawResults);
+  aud.addEventListener("change", () => { pickBox.hidden = aud.value === "all"; drawPicked(); });
+  send.addEventListener("click", async () => {
+    const t = text.value.trim();
+    if (!t) { toast("Write a message first", true); return; }
+    const some = aud.value === "some";
+    if (some && picked.size === 0) { toast("Choose at least one user", true); return; }
+    if (some && picked.size > 500) { toast("Choose at most 500 users at a time", true); return; }
+    if (!confirm(some ? "Send this message to " + picked.size + " selected user(s)?" : "Send this message to ALL users (" + users.size + " accounts)?")) return;
+    send.disabled = true;
+    try {
+      const ref = doc(collection(db, "support_msgs"));
+      const data = { text: t, audience: aud.value, ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" };
+      if (some) data.uids = [...picked.keys()];
+      await setDoc(ref, data);
+      supportMsgs.unshift({ id: ref.id, ...data, ts: new Date() });
+      text.value = ""; picked.clear(); drawPicked();
+      $("supportHistory")?.replaceWith(historyCard());
+      toast("Message sent");
+    } catch (e) { toast(friendlyError(e), true); }
+    send.disabled = false;
+  });
+  drawPicked();
+  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Send a message"),
+    h("p", { class: "ad-muted ad-small" }, "It appears in the support chat of the chosen users. Users cannot reply, delete or block it. Messages sent to everyone are shown to accounts created before and after, but only from their sign-up date onwards."),
+    h("div", { class: "ad-form" }, field("Message", text), field("Send to", aud), pickBox, h("div", { class: "ad-actions" }, send)));
+}
+
+function welcomeCard() {
+  const box = h("div", { class: "ad-form" });
+  const save = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Save welcome messages");
+  const add = h("button", { class: "ad-btn ad-btn-line", type: "button" }, "+ Add message");
+  const reset = h("button", { class: "ad-btn ad-btn-line", type: "button" }, "Restore defaults");
+  function draw() {
+    box.replaceChildren(...welcomeItems.map((t, i) => {
+      const ta = h("textarea", { maxlength: "1000", rows: "3" }); ta.value = t;
+      ta.addEventListener("input", () => { welcomeItems[i] = ta.value; });
+      return h("div", { class: "ad-wel" }, h("label", { class: "ad-label" }, "Message " + (i + 1)), ta,
+        h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { welcomeItems.splice(i, 1); draw(); } }, "Remove"));
+    }));
+  }
+  add.addEventListener("click", () => { welcomeItems.push(""); draw(); });
+  reset.addEventListener("click", () => { welcomeItems = WELCOME_DEFAULTS.slice(); draw(); });
+  save.addEventListener("click", async () => {
+    const items = welcomeItems.map((x) => x.trim()).filter(Boolean);
+    save.disabled = true;
+    try {
+      await setDoc(doc(db, "config", "welcome"), { items, updatedAt: serverTimestamp(), byEmail: me.email || "" });
+      welcomeItems = items; draw();
+      toast("Welcome messages saved");
+    } catch (e) { toast(friendlyError(e), true); }
+    save.disabled = false;
+  });
+  draw();
+  return h("article", { class: "ad-card ad-pad ad-sup" }, h("h2", { class: "ad-h2" }, "Welcome messages"),
+    h("p", { class: "ad-muted ad-small" }, "Every new account gets these automatically, in this order (welcome, privacy policy, terms, tips). Editing them changes them for everyone."),
+    box, h("div", { class: "ad-actions", style: "margin-top:12px" }, add, reset, save));
+}
+
+function historyCard() {
+  const rows = supportMsgs.map((m) => {
+    const body = h("div", { class: "ad-sup-text" }, m.text);
+    const who = m.audience === "all" ? "All users" : (Array.isArray(m.uids) ? m.uids.length : 0) + " selected user(s)";
+    const edit = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Edit");
+    const del = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Delete");
+    const row = h("div", { class: "ad-sup-row" }, body, h("div", { class: "ad-muted ad-small" }, who + " \u00b7 " + fmt(toDate(m.ts))), h("div", { class: "ad-actions" }, edit, del));
+    edit.addEventListener("click", () => {
+      const ta = h("textarea", { maxlength: "1000", rows: "3" }); ta.value = m.text;
+      const ok = h("button", { class: "ad-btn ad-btn-brand ad-sm", type: "button" }, "Save");
+      const no = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button" }, "Cancel");
+      body.replaceChildren(ta, h("div", { class: "ad-actions", style: "margin-top:8px" }, ok, no));
+      no.addEventListener("click", () => body.replaceChildren(m.text));
+      ok.addEventListener("click", async () => {
+        const t = ta.value.trim();
+        if (!t) return;
+        ok.disabled = true;
+        try { await updateDoc(doc(db, "support_msgs", m.id), { text: t }); m.text = t; body.replaceChildren(t); toast("Message updated"); }
+        catch (e) { toast(friendlyError(e), true); ok.disabled = false; }
+      });
+    });
+    del.addEventListener("click", async () => {
+      if (!confirm("Delete this message for everyone who received it?")) return;
+      try { await deleteDoc(doc(db, "support_msgs", m.id)); supportMsgs = supportMsgs.filter((x) => x.id !== m.id); row.remove(); toast("Message deleted"); }
+      catch (e) { toast(friendlyError(e), true); }
+    });
+    return row;
+  });
+  const card = h("article", { class: "ad-card ad-pad ad-sup", id: "supportHistory" }, h("h2", { class: "ad-h2" }, "Sent messages"),
+    rows.length ? h("div", null, rows) : h("p", { class: "ad-muted" }, "Nothing sent yet."));
+  return card;
 }
