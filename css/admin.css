@@ -242,3 +242,21 @@ textarea{resize:vertical;min-height:84px}
 .ad-sup-row:first-child{border-top:0}
 .ad-sup-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .ad-sup-row .ad-actions .ad-btn{flex:0 0 auto;min-width:0}
+.ad-backbar{margin:0 0 12px}
+.ad-actions a.ad-btn{text-decoration:none}
+.ad-imgbox{display:grid;gap:8px}
+.ad-attach{display:grid;gap:8px;justify-items:start}
+.ad-attach img,.ad-sup-img{max-width:100%;width:320px;border-radius:14px;border:1px solid var(--line);display:block}
+.ad-sup-img{margin-bottom:8px}
+.ad-pickrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1.5px dashed var(--line);border-radius:14px}
+.ad-pickrow[hidden]{display:none}
+.ad-pickinfo{display:grid;gap:2px;min-width:0}
+.ad-picker{display:grid;gap:12px}
+.ad-pickerlist{display:grid;gap:2px}
+.ad-pickrow2{border:1px solid transparent}
+.ad-pickrow2.on{background:var(--brand-soft,rgba(15,163,127,.1));border-color:var(--brand)}
+.ad-check{width:24px;height:24px;border-radius:8px;border:2px solid var(--line);display:grid;place-items:center;font-weight:800;color:#fff;flex:none}
+.ad-check.on{background:var(--brand);border-color:var(--brand)}
+.ad-pickbar{position:sticky;bottom:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding:12px;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:0 -6px 20px rgba(0,0,0,.08)}
+.ad-pickbar-l{display:grid;flex:1;min-width:110px}
+.ad-prev-av{background:#fff}
