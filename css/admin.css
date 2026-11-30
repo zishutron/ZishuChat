@@ -227,3 +227,18 @@ textarea{resize:vertical;min-height:84px}
 .ad-badge.ok{background:rgba(10,172,35,.14);color:var(--st-good)}
 .ad-stat.hot b{color:var(--st-crit)}
 .ad-pad{padding:16px 18px;margin-bottom:14px}.ad-pad .ad-row{padding-left:0;padding-right:0}.ad-pad .ad-kv:first-child{padding-top:0}
+
+.ad-sup{margin-top:16px}
+.ad-sup .ad-h2{margin:0 0 4px}
+.ad-prev{display:flex;align-items:center;gap:12px;padding:12px;margin:12px 0;border:1.5px solid var(--line);border-radius:16px}
+.ad-prev-av{width:52px;height:52px;border-radius:50%;object-fit:cover;background:var(--surface)}
+.ad-prev-n{display:flex;align-items:center;gap:5px;font-size:1.05rem}
+.ad-tick{vertical-align:-3px}
+.ad-wel{display:grid;gap:6px;margin-bottom:6px}
+.ad-wel .ad-btn{justify-self:start}
+.ad-pick .ad-row{width:100%;text-align:left;background:none;border:0;cursor:pointer}
+.ad-picked{margin-top:4px}
+.ad-sup-row{padding:12px 0;border-top:1px solid var(--line);display:grid;gap:6px}
+.ad-sup-row:first-child{border-top:0}
+.ad-sup-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.ad-sup-row .ad-actions .ad-btn{flex:0 0 auto;min-width:0}
