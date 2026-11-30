@@ -1040,7 +1040,47 @@ function tickSvg() {
   return s;
 }
 
-// ---- pictures from the gallery: shrunk in the browser and stored inside the Firestore document (no outside file host needed)
+// ---- pictures from the gallery: shrunk in the browser, uploaded to ImgBB, and only the link is saved in Firestore
+// same 10 ImgBB keys as the Android app (AppConfig.java); each is tried in turn when one fails or hits its limit
+const IMGBB_KEYS = [
+  "742851e212792d6bfc672313108289c0",
+  "bf18416a217228e4e067a94faa6c10a8",
+  "d75c4ca4974dc5b81fd0e1739da86b52",
+  "36645f7ee1bc25d4b4e76c05cfef33d4",
+  "89a6970a7e668212364be3a74c198aba",
+  "721373c358c1f1d72259d8d8523b677a",
+  "207a855fc5ff274c3c2380cfad628b4b",
+  "736e4e92f0e1d37c2ddf9d68962b02c7",
+  "0c4ee72d5170a06cde2bb96ebba382e1",
+  "9fa796204c10145c452d16e329d708ff"
+];
+let lastGoodKey = 0;
+async function hostImage(dataUrl) {
+  const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  let lastErr = "";
+  for (let n = 0; n < IMGBB_KEYS.length; n++) {
+    const idx = (lastGoodKey + n) % IMGBB_KEYS.length;
+    const body = new FormData();
+    body.append("image", b64);
+    try {
+      const res = await fetch("https://api.imgbb.com/1/upload?key=" + IMGBB_KEYS[idx], { method: "POST", body });
+      const out = await res.json().catch(() => null);
+      if (res.ok && out && out.data && (out.data.display_url || out.data.url)) { lastGoodKey = idx; return out.data.display_url || out.data.url; }
+      lastErr = "HTTP " + res.status; // quota / bad key: try the next one
+    } catch (e) { lastErr = "network"; }
+  }
+  toast("Image upload failed (" + lastErr + "). All ImgBB keys were tried.", true);
+  return null;
+}
+/** Choose from gallery, shrink, upload to ImgBB. Resolves with the https link or null. */
+async function pickHosted(max, square) {
+  const d = await pickImage(max, square, 2500000);
+  if (!d) return null;
+  toast("Uploading image\u2026");
+  const url = await hostImage(d);
+  if (url) toast("Image uploaded");
+  return url;
+}
 function compressImage(img, max, square, limit) {
   let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
   if (square) { const s = Math.min(sw, sh); sx = (sw - s) / 2; sy = (sh - s) / 2; sw = s; sh = s; }
@@ -1099,7 +1139,7 @@ function sendCard() {
   function drawImg() {
     imgBox.replaceChildren(draft.image
       ? h("div", { class: "ad-attach" }, h("img", { src: draft.image, alt: "" }), h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { draft.image = ""; drawImg(); } }, "Remove image"))
-      : h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: async () => { const d = await pickImage(1280, false, 650000); if (d) { draft.image = d; drawImg(); } } }, "Attach image from gallery"));
+      : h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: async () => { const d = await pickHosted(1280, false); if (d) { draft.image = d; drawImg(); } } }, "Attach image from gallery"));
   }
   drawImg();
   const aud = h("select", null, h("option", { value: "all" }, "All users"), h("option", { value: "some" }, "Selected users"));
@@ -1196,7 +1236,7 @@ function profileView() {
     prevImg.src = photo || LOGO;
     tickBtn.textContent = c.verified ? "Blue tick: equipped — tap to unequip" : "Blue tick: not equipped — tap to equip";
     logoBtns.replaceChildren(
-      h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: async () => { const d = await pickImage(320, true, 90000); if (d) { photo = d; preview(); } } }, "Choose logo from gallery"),
+      h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: async () => { const d = await pickHosted(400, true); if (d) { photo = d; preview(); } } }, "Choose logo from gallery"),
       photo ? h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { photo = ""; preview(); } }, "Use default logo") : null);
   }
   [name, user].forEach((el) => el.addEventListener("input", preview));
@@ -1245,7 +1285,7 @@ function welcomeView() {
       const drawPic = () => pic.replaceChildren(
         it.image ? h("div", { class: "ad-attach" }, h("img", { src: imgSrc(it.image), alt: "" })) : h("p", { class: "ad-muted ad-small", style: "margin:0" }, "No image"),
         h("div", { class: "ad-actions", style: "margin-top:8px" },
-          h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: async () => { const d = await pickImage(1280, false, 650000); if (d) { it.image = d; drawPic(); } } }, it.image ? "Change image" : "Choose image"),
+          h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: async () => { const d = await pickHosted(1280, false); if (d) { it.image = d; drawPic(); } } }, it.image ? "Change image" : "Choose image"),
           h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { it.image = "default"; drawPic(); } }, "Use ZishuChat banner"),
           it.image ? h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { it.image = ""; drawPic(); } }, "Remove image") : null));
       drawPic();
