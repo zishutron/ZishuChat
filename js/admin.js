@@ -210,6 +210,7 @@ async function loadAll() {
     bans.clear();
     bs.forEach((d) => bans.set(d.id, d.data()));
     allContacts = null;
+    allBlocked = null;
   } catch (e) {
     $("dashSub").textContent = friendlyError(e); $("listSub").textContent = friendlyError(e);
     toast(friendlyError(e), true);
@@ -329,6 +330,7 @@ function route() {
   if (screen === "support") supportView = uid || "home";
   render();
   if (screen === "support") { supportView = uid || "home"; closeDetail(); }
+  else if (uid && uid.startsWith("g~")) openGroupDetail(uid.slice(2));
   else if (uid && screen === "reports") openReportDetail(uid); else if (uid) openDetail(uid); else closeDetail();
 }
 
@@ -764,7 +766,8 @@ function renderReportDetail(r) {
 // ------------------------------------------------------------------ detail view
 let tab = "overview";
 async function openDetail(uid) {
-  tab = "overview";
+  tab = returnTab || "overview";
+  returnTab = null;
   $("detail").hidden = false;
   document.body.style.overflow = "hidden";
   $("detail").scrollTop = 0;
@@ -799,13 +802,13 @@ function drawDetail(u) {
       h("p", null, badge(u.uid))));
   const tabs = h("div", { class: "ad-tabs", role: "tablist" });
   const panel = h("div", { class: "ad-card ad-panel" });
-  const defs = [["overview", "Overview"], ["contacts", "Contacts"], ["groups", "Chats & groups"], ["moderation", "Suspend / ban"]];
+  const defs = [["overview", "Overview"], ["contacts", "Contacts"], ["savedby", "Saved by"], ["blockedby", "Blocked by"], ["blocked", "Blocked users"], ["groups", "Chats & groups"], ["moderation", "Suspend / ban"]];
   if (u.deleted) defs.length = 1;
   function select(k) {
     tab = k;
     [...tabs.children].forEach((t, i) => t.setAttribute("aria-selected", String(defs[i][0] === k)));
     panel.replaceChildren(h("p", { class: "ad-muted", style: "padding:14px 0" }, "Loading…"));
-    ({ overview: tabOverview, contacts: tabContacts, groups: tabGroups, moderation: tabModeration })[k](u, panel);
+    ({ overview: tabOverview, contacts: tabContacts, savedby: tabSavedBy, blockedby: tabBlockedBy, blocked: tabBlockedUsers, groups: tabGroups, moderation: tabModeration })[k](u, panel);
   }
   defs.forEach(([k, label]) => tabs.append(h("button", { class: "ad-tab", role: "tab", "aria-selected": String(k === tab), onclick: () => select(k) }, label)));
   body.replaceChildren(...[hero, b && b.active ? banBox(b) : null, tabs, panel].filter(Boolean));
@@ -853,38 +856,76 @@ function personRow(u, sub) {
     h("div", { class: "ad-side" }, badge(u.uid)));
 }
 
-async function tabContacts(u, panel) {
-  try {
-    const [cs, bl] = await Promise.all([getDocs(collection(db, "users", u.uid, "contacts")), getDocs(collection(db, "users", u.uid, "blocked"))]);
-    const contacts = await Promise.all(cs.docs.map(async (d) => ({ p: await nameFor(d.id), at: toDate(d.data().addedAt) })));
-    const blocked = await Promise.all(bl.docs.map(async (d) => ({ p: await nameFor(d.id), at: toDate(d.data().at || d.data().addedAt) })));
-    contacts.sort((x, y) => nameOf(x.p).localeCompare(nameOf(y.p)));
-    const savedBox = h("div", null);
-    const savedBtn = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: async () => {
-      savedBtn.disabled = true; savedBtn.textContent = "Loading…";
-      try {
-        if (!allContacts) {
-          const snap = await getDocs(collectionGroup(db, "contacts"));
-          allContacts = snap.docs.map((d) => ({ owner: d.ref.parent.parent.id, id: d.id }));
-        }
-        const owners = allContacts.filter((c) => c.id === u.uid).map((c) => c.owner);
-        const rows = await Promise.all(owners.map((o) => nameFor(o)));
-        rows.sort((x, y) => nameOf(x).localeCompare(nameOf(y)));
-        savedBox.replaceChildren(rows.length ? h("div", { class: "ad-list" }, rows.map((p) => personRow(p))) : h("p", { class: "ad-muted" }, "Nobody has saved this user yet."));
-        savedBtn.remove();
-      } catch (e) { savedBtn.disabled = false; savedBtn.textContent = "Try again"; toast(friendlyError(e), true); }
-    } }, "Show who saved this user");
-    panel.replaceChildren(
-      h("div", { class: "ad-h3" }, "Saved contacts (" + contacts.length + ")"),
-      contacts.length ? h("div", { class: "ad-list" }, contacts.map((c) => personRow(c.p, c.at ? "added " + ago(c.at) : ""))) : h("p", { class: "ad-muted" }, "No saved contacts."),
-      h("div", { class: "ad-h3" }, "Saved by (people who have this user in their contacts)"),
-      savedBox, savedBtn,
-      h("div", { class: "ad-h3" }, "Blocked by this user (" + blocked.length + ")"),
-      blocked.length ? h("div", { class: "ad-list" }, blocked.map((c) => personRow(c.p))) : h("p", { class: "ad-muted" }, "Nobody blocked."));
-  } catch (e) {
-    panel.replaceChildren(h("p", { class: "ad-err" }, friendlyError(e)));
+// one pill = one searchable list of people (contacts, saved by, blocked by, blocked users)
+async function peopleTab(panel, title, hint, load) {
+  let items;
+  try { items = await load(); }
+  catch (e) { panel.replaceChildren(h("p", { class: "ad-err" }, friendlyError(e))); return; }
+  items.sort((x, y) => nameOf(x.p).localeCompare(nameOf(y.p)));
+  const search = h("input", { type: "search", class: "ad-search ad-search-flat", placeholder: "Search name, @username or ID", autocomplete: "off" });
+  const count = h("div", { class: "ad-h3" });
+  const list = h("div", { class: "ad-list" });
+  const empty = h("p", { class: "ad-muted" });
+  const note = items.note ? h("p", { class: "ad-note", style: "margin:8px 0" }, items.note) : null;
+  function draw() {
+    const q = search.value.trim().toLowerCase().replace(/^@/, "");
+    const rows = items.filter((x) => !q || [x.p.name, x.p.username, x.p.uid].filter(Boolean).join(" ").toLowerCase().includes(q));
+    count.textContent = title + " (" + (q ? rows.length + " of " + items.length : items.length) + ")";
+    list.replaceChildren(...rows.map((x) => personRow(x.p, x.sub || "")));
+    empty.textContent = q ? "No one matches your search." : hint.empty;
+    empty.hidden = rows.length > 0;
   }
+  search.addEventListener("input", draw);
+  draw();
+  panel.replaceChildren(...[h("p", { class: "ad-muted ad-small", style: "margin:12px 0 8px" }, hint.about), note, search, count, list, empty].filter(Boolean));
 }
+
+let allBlocked = null; // [{ owner, id }] from the collection group of every "blocked" list
+function tabContacts(u, panel) {
+  return peopleTab(panel, "Saved contacts", { about: "People this user has saved in their contacts.", empty: "No saved contacts." }, async () => {
+    const cs = await getDocs(collection(db, "users", u.uid, "contacts"));
+    return Promise.all(cs.docs.map(async (d) => ({ p: await nameFor(d.id), sub: toDate(d.data().addedAt) ? "added " + ago(toDate(d.data().addedAt)) : "" })));
+  });
+}
+function tabSavedBy(u, panel) {
+  return peopleTab(panel, "Saved by", { about: "People who have this user in their contacts.", empty: "Nobody has saved this user yet." }, async () => {
+    if (!allContacts) {
+      const snap = await getDocs(collectionGroup(db, "contacts"));
+      allContacts = snap.docs.map((d) => ({ owner: d.ref.parent.parent.id, id: d.id }));
+    }
+    return Promise.all(allContacts.filter((c) => c.id === u.uid).map(async (c) => ({ p: await nameFor(c.owner) })));
+  });
+}
+function tabBlockedBy(u, panel) {
+  return peopleTab(panel, "Blocked by", { about: "People who have blocked this user.", empty: "Nobody has blocked this user." }, async () => {
+    const owners = new Map();
+    let note = "";
+    try {
+      const mirror = await getDocs(collection(db, "users", u.uid, "blockedBy"));
+      mirror.docs.forEach((d) => owners.set(d.id, toDate(d.data().at)));
+    } catch (e) { /* mirror not readable: the group query below may still work */ }
+    try {
+      if (!allBlocked) {
+        const snap = await getDocs(collectionGroup(db, "blocked"));
+        allBlocked = snap.docs.map((d) => ({ owner: d.ref.parent.parent.id, id: d.id, at: toDate(d.data().at || d.data().addedAt) }));
+      }
+      allBlocked.filter((c) => c.id === u.uid).forEach((c) => owners.set(c.owner, c.at || owners.get(c.owner) || null));
+    } catch (e) { note = "The complete list needs the latest Firestore rules (v14). Only blocks made with the newest app are shown for now."; }
+    const out = await Promise.all([...owners].map(async ([id, at]) => ({ p: await nameFor(id), sub: at ? "blocked " + ago(at) : "" })));
+    if (note) out.note = note;
+    return out;
+  });
+}
+function tabBlockedUsers(u, panel) {
+  return peopleTab(panel, "Blocked users", { about: "People this user has blocked.", empty: "This user has not blocked anyone." }, async () => {
+    const bl = await getDocs(collection(db, "users", u.uid, "blocked"));
+    return Promise.all(bl.docs.map(async (d) => ({ p: await nameFor(d.id), sub: toDate(d.data().at || d.data().addedAt) ? "blocked " + ago(toDate(d.data().at || d.data().addedAt)) : "" })));
+  });
+}
+
+const groupAv = (g, big) => avatar({ name: g.name || "Group", photoUrl: g.photoUrl || "" }, big);
+function openGroup(id) { cameFromApp = true; returnTab = "groups"; location.hash = "#/" + (current === "reports" ? "users" : current) + "/g~" + encodeURIComponent(id); }
+let returnTab = null;
 
 async function tabGroups(u, panel) {
   try {
@@ -894,18 +935,79 @@ async function tabGroups(u, panel) {
     groups.sort((x, y) => (toDate(y.lastTs)?.getTime() || 0) - (toDate(x.lastTs)?.getTime() || 0));
     const people = await Promise.all(directs.map(async (c) => ({ p: await nameFor((c.members || []).find((m) => m !== u.uid) || ""), at: toDate(c.lastTs) })));
     people.sort((x, y) => (y.at?.getTime() || 0) - (x.at?.getTime() || 0));
-    panel.replaceChildren(
-      h("p", { class: "ad-note", style: "margin:12px 0" }, "Only names and counts are shown here. Message contents are not displayed in this panel."),
-      h("div", { class: "ad-h3" }, "Groups (" + groups.length + ")"),
-      groups.length ? h("div", { class: "ad-list" }, groups.map((g) => h("div", { class: "ad-row", style: "cursor:default" },
-        h("div", { class: "ad-av" }, ((g.name || "G")[0] || "G").toUpperCase()),
+    const search = h("input", { type: "search", class: "ad-search ad-search-flat", placeholder: "Search groups and chats", autocomplete: "off" });
+    const gHead = h("div", { class: "ad-h3" }), pHead = h("div", { class: "ad-h3" });
+    const gList = h("div", { class: "ad-list" }), pList = h("div", { class: "ad-list" });
+    const gEmpty = h("p", { class: "ad-muted" }), pEmpty = h("p", { class: "ad-muted" });
+    function draw() {
+      const q = search.value.trim().toLowerCase().replace(/^@/, "");
+      const gs = groups.filter((g) => !q || (g.name || "Group").toLowerCase().includes(q));
+      const ps = people.filter((x) => !q || [x.p.name, x.p.username].filter(Boolean).join(" ").toLowerCase().includes(q));
+      gHead.textContent = "Groups (" + gs.length + ")";
+      pHead.textContent = "One-to-one chats (" + ps.length + ")";
+      gList.replaceChildren(...gs.map((g) => h("button", { class: "ad-row", type: "button", onclick: () => openGroup(g.id) },
+        groupAv(g),
         h("div", { class: "ad-who" }, h("b", null, g.name || "Group"), h("span", null, (g.members || []).length + " members" + ((g.admins || []).includes(u.uid) ? " · group admin" : ""))),
-        h("div", { class: "ad-side" }, h("small", null, g.lastTs ? "Active " + ago(toDate(g.lastTs)) : ""))))) : h("p", { class: "ad-muted" }, "Not in any group."),
-      h("div", { class: "ad-h3" }, "One-to-one chats (" + people.length + ")"),
-      people.length ? h("div", { class: "ad-list" }, people.map((c) => personRow(c.p, c.at ? "active " + ago(c.at) : ""))) : h("p", { class: "ad-muted" }, "No chats."));
+        h("div", { class: "ad-side" }, h("small", null, g.lastTs ? "Active " + ago(toDate(g.lastTs)) : "")))));
+      pList.replaceChildren(...ps.map((c) => personRow(c.p, c.at ? "active " + ago(c.at) : "")));
+      gEmpty.textContent = q ? "No group matches." : "Not in any group."; gEmpty.hidden = gs.length > 0;
+      pEmpty.textContent = q ? "No chat matches." : "No chats."; pEmpty.hidden = ps.length > 0;
+    }
+    search.addEventListener("input", draw);
+    draw();
+    panel.replaceChildren(
+      h("p", { class: "ad-note", style: "margin:12px 0" }, "Only names and counts are shown here. Message contents are not displayed in this panel. Tap a group or a chat to see its details."),
+      search, gHead, gList, gEmpty, pHead, pList, pEmpty);
   } catch (e) {
     panel.replaceChildren(h("p", { class: "ad-err" }, friendlyError(e)));
   }
+}
+
+// ---- group details (opened from the "Chats & groups" pill)
+async function openGroupDetail(id) {
+  $("detail").hidden = false;
+  document.body.style.overflow = "hidden";
+  $("detail").scrollTop = 0;
+  $("detailTitle").textContent = "Group";
+  const body = $("detailBody");
+  body.replaceChildren(h("p", { class: "ad-muted", style: "padding:14px 0" }, "Loading…"));
+  let g;
+  try {
+    const s = await getDoc(doc(db, "chats", id));
+    if (!s.exists()) { body.replaceChildren(h("p", { class: "ad-muted", style: "padding:14px 0" }, "This group no longer exists.")); return; }
+    g = { id, ...s.data() };
+  } catch (e) { body.replaceChildren(h("p", { class: "ad-err" }, friendlyError(e))); return; }
+  $("detailTitle").textContent = g.name || "Group";
+  const members = g.members || [];
+  const admins = g.admins || [];
+  const creator = g.createdBy ? await nameFor(g.createdBy) : null;
+  const hero = h("div", { class: "ad-card ad-hero" }, groupAv(g, true),
+    h("div", { class: "ad-who" }, h("h2", null, g.name || "Group"), h("p", null, (g.type === "group" ? "Group" : "Chat") + " · " + members.length + " members")));
+  const dl = h("dl", { style: "margin:0" },
+    kv("Group ID", h("code", null, id), copyBtn(id)),
+    kv("Name", g.name), kv("Description", g.description),
+    kv("Created by", creator ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); openUser(creator.uid); } }, nameOf(creator)) : ""),
+    kv("Created", fmt(toDate(g.createdAt))),
+    kv("Last activity", fmt(toDate(g.lastTs))),
+    kv("Members", String(members.length)), kv("Group admins", String(admins.length)),
+    kv("Disappearing messages", g.disappearMs ? Math.round(g.disappearMs / 3600e3) + " hours" : "Off"),
+    kv("Photo", g.photoUrl ? h("a", { href: g.photoUrl, target: "_blank", rel: "noopener noreferrer" }, "Open photo") : ""));
+  const people = await Promise.all(members.map(async (m) => ({ p: await nameFor(m), role: m === g.createdBy ? "creator" : admins.includes(m) ? "admin" : "member" })));
+  const rank = { creator: 0, admin: 1, member: 2 };
+  people.sort((x, y) => rank[x.role] - rank[y.role] || nameOf(x.p).localeCompare(nameOf(y.p)));
+  const search = h("input", { type: "search", class: "ad-search ad-search-flat", placeholder: "Search members", autocomplete: "off" });
+  const head = h("div", { class: "ad-h3" });
+  const list = h("div", { class: "ad-list" });
+  function draw() {
+    const q = search.value.trim().toLowerCase().replace(/^@/, "");
+    const rows = people.filter((x) => !q || [x.p.name, x.p.username, x.p.uid].filter(Boolean).join(" ").toLowerCase().includes(q));
+    head.textContent = "Members (" + (q ? rows.length + " of " + people.length : people.length) + ")";
+    list.replaceChildren(...rows.map((x) => personRow(x.p, x.role === "member" ? "" : x.role)));
+  }
+  search.addEventListener("input", draw);
+  draw();
+  body.replaceChildren(hero, h("div", { class: "ad-card ad-panel" }, dl), h("div", { class: "ad-card ad-panel", style: "margin-top:12px" },
+    h("p", { class: "ad-note", style: "margin:0 0 8px" }, "Message contents are not shown in this panel."), search, head, list));
 }
 
 const DURATIONS = [["1h", "1 hour", 3600e3], ["1d", "24 hours", DAY], ["3d", "3 days", 3 * DAY], ["7d", "7 days", 7 * DAY], ["30d", "30 days", 30 * DAY], ["custom", "Until a date I choose…", 0]];
