@@ -7,7 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, collection, collectionGroup, doc, getDoc, getDocs, query, where,
-  setDoc, updateDoc, deleteDoc, serverTimestamp, Timestamp
+  setDoc, updateDoc, deleteDoc, serverTimestamp, Timestamp, writeBatch, deleteField
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // Same Firebase project as the Android app (values from AppConfig.java).
@@ -217,6 +217,7 @@ async function loadAll() {
     return;
   }
   await loadReports();
+  await loadPlus();
   savedAt = Date.now();
   render();
   saveCache();
@@ -294,6 +295,7 @@ const SCREENS = {
   suspended: { title: "Suspended users", icon: "suspended", menu: true, pred: (u) => statusOf(u.uid) === "suspended", empty: "Nobody is suspended." },
   banned: { title: "Banned users", icon: "banned", menu: true, pred: (u) => statusOf(u.uid) === "banned", empty: "Nobody is banned." },
   reports: { title: "Reports", icon: "flag", menu: true, pred: () => true, empty: "No reports here." },
+  plus: { title: "Plus orders", icon: "plus", menu: true },
   support: { title: "Support chat", icon: "support", menu: true },
   new1: { title: "New users · last 24 hours", pred: (u) => isNew(u, DAY), empty: "Nobody joined in the last 24 hours." },
   new7: { title: "New users · last 7 days", pred: (u) => isNew(u, 7 * DAY), empty: "Nobody joined in the last 7 days." },
@@ -308,7 +310,7 @@ function parseHash() {
   return { screen, uid: m && m[2] ? decodeURIComponent(m[2]) : null };
 }
 const go = (screen) => { location.hash = "#/" + screen; };
-function openUser(uid) { cameFromApp = true; location.hash = "#/" + (current === "reports" ? "users" : current) + "/" + encodeURIComponent(uid); }
+function openUser(uid) { cameFromApp = true; location.hash = "#/" + (current === "reports" || current === "plus" ? "users" : current) + "/" + encodeURIComponent(uid); }
 function openReport(id) { cameFromApp = true; location.hash = "#/reports/" + encodeURIComponent(id); }
 window.addEventListener("hashchange", route);
 $("btnBack").addEventListener("click", () => { if (cameFromApp) history.back(); else go(current); });
@@ -331,6 +333,7 @@ function route() {
   render();
   if (screen === "support") { supportView = uid || "home"; closeDetail(); }
   else if (uid && uid.startsWith("g~")) openGroupDetail(uid.slice(2));
+  else if (uid && screen === "plus") openPlusDetail(uid);
   else if (uid && screen === "reports") openReportDetail(uid); else if (uid) openDetail(uid); else closeDetail();
 }
 
@@ -342,7 +345,7 @@ $("scrim").addEventListener("click", closeMenu);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
 
 function counts() {
-  const c = { users: users.size, online: 0, suspended: 0, banned: 0, reports: reports.filter((r) => (r.status || "open") === "open").length };
+  const c = { users: users.size, online: 0, suspended: 0, banned: 0, reports: reports.filter((r) => (r.status || "open") === "open").length, plus: plusOrders.filter((o) => (o.status || "pending") === "pending").length };
   for (const u of users.values()) {
     if (u.online) c.online++;
     const st = statusOf(u.uid);
@@ -598,6 +601,7 @@ function renderList() {
   $("listTitle").textContent = d.title;
   $("search").hidden = current === "reports";
   if (current === "reports") { renderReports(); return; }
+  if (current === "plus") { renderPlus(); return; }
   $("reportChips").hidden = true;
   const rows = sorted();
   $("list").replaceChildren(...rows.slice(0, shown).map((u) => userRow(u)));
@@ -608,6 +612,7 @@ function renderList() {
   updateInfo(rows.length);
 }
 function updateInfo(n) {
+  if (current === "plus") return;
   const parts = [];
   if (!$("scrList").hidden) parts.push((n == null ? sorted().length : n) + (needle ? " found" : " users"));
   if (loadingAccounts > 0) parts.push("loading e-mail / phone details… " + loadingAccounts + " left");
@@ -642,6 +647,219 @@ function exportCsv(list) {
   const blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
   const link = h("a", { href: URL.createObjectURL(blob), download: "zishuchat-users.csv" });
   document.body.append(link); link.click(); link.remove();
+}
+
+// ------------------------------------------------------------------ ZishuChat Plus orders
+let plusOrders = [];
+let plusError = "";
+let plusFilter = "pending";
+const PLUS_PRICE = { 1: 149, 3: 399, 6: 749, 12: 1349 };
+const orderStatus = (o) => o.status || "pending";
+const ORDER_NAMES = { pending: "Pending", approved: "Approved", rejected: "Rejected" };
+const rupees = (n) => "\u20B9" + Number(n || 0).toLocaleString("en-IN");
+const planName = (m) => (Number(m) === 1 ? "1 month" : Number(m) + " months");
+const activeUntil = (u) => { const d = toDate(u && u.plusUntil); return d && d.getTime() > Date.now() ? d : null; };
+
+async function loadPlus() {
+  try {
+    const rs = await getDocs(collection(db, "plus_orders"));
+    plusOrders = rs.docs.map((d) => ({ id: d.id, ...d.data() }));
+    plusOrders.sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0));
+    plusError = "";
+  } catch (e) {
+    plusOrders = [];
+    plusError = /permission/i.test(String(e && (e.code || e.message))) ? "Plus orders are not readable yet. Publish the latest Firestore rules (v17)." : friendlyError(e);
+  }
+}
+const dupOf = (o) => plusOrders.filter((x) => x.id !== o.id && x.utr && o.utr && String(x.utr).toUpperCase() === String(o.utr).toUpperCase());
+const activeMembers = () => [...users.values()].filter(activeUntil).sort((a, b) => activeUntil(a) - activeUntil(b));
+
+function renderPlus() {
+  const chips = $("reportChips");
+  chips.hidden = false;
+  const members = activeMembers();
+  const defs = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["all", "All"], ["members", "Active members"]];
+  chips.replaceChildren(...defs.map(([k, label]) => {
+    const n = k === "all" ? plusOrders.length : k === "members" ? members.length : plusOrders.filter((o) => orderStatus(o) === k).length;
+    return h("button", { class: "ad-chip", role: "tab", "aria-selected": String(plusFilter === k), onclick: () => { plusFilter = k; shown = PAGE; renderPlus(); } }, label + " (" + n + ")");
+  }));
+  let rows;
+  if (plusFilter === "members") {
+    const rs = members.filter((u) => !needle || [u.name, u.username, u.uid].filter(Boolean).join(" ").toLowerCase().includes(needle));
+    rows = rs.map((u) => h("button", { class: "ad-row", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/u~" + encodeURIComponent(u.uid); } },
+      avatar(u), h("div", { class: "ad-who" }, h("b", null, nameOf(u)), h("span", null, "@" + (u.username || "") + " \u00B7 until " + fmt(activeUntil(u)))),
+      h("div", { class: "ad-side" }, h("span", { class: "ad-badge ok" }, "Plus"), h("small", null, u.plusTick ? "Tick on" : "Tick off"))));
+    $("empty").textContent = needle ? "No member matches your search." : "Nobody has an active Plus membership yet.";
+    $("listSub").textContent = rs.length + (rs.length === 1 ? " active member" : " active members");
+  } else {
+    const rs = plusOrders.filter((o) => (plusFilter === "all" || orderStatus(o) === plusFilter) && (!needle ||
+      [o.name, o.phone, o.email, o.utr, o.uid, planName(o.months)].filter(Boolean).join(" ").toLowerCase().includes(needle)));
+    rows = rs.map(plusRow);
+    $("empty").textContent = plusError || (needle ? "No order matches your search." : "No orders here.");
+    $("listSub").textContent = plusError || rs.length + (rs.length === 1 ? " order" : " orders");
+  }
+  $("list").replaceChildren(...rows.slice(0, shown));
+  $("empty").hidden = rows.length > 0;
+  $("search").hidden = false;
+  $("btnMore").hidden = rows.length <= shown;
+  $("btnMore").textContent = "Show more (" + (rows.length - shown) + " left)";
+}
+
+function plusRow(o) {
+  const st = orderStatus(o);
+  const u = users.get(o.uid) || { uid: o.uid, name: o.name };
+  return h("button", { class: "ad-row", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/" + encodeURIComponent(o.id); } },
+    avatar(u),
+    h("div", { class: "ad-who" }, h("b", null, o.name || nameOf(u)), h("span", null, planName(o.months) + " \u00B7 " + rupees(o.amount) + " \u00B7 UTR " + (o.utr || "—"))),
+    h("div", { class: "ad-side" },
+      h("span", { class: "ad-badge " + (st === "pending" ? "suspended" : st === "rejected" ? "banned" : "ok") }, ORDER_NAMES[st] || st),
+      h("small", null, ago(toDate(o.createdAt)))));
+}
+
+function openPlusDetail(id) {
+  $("detail").hidden = false;
+  document.body.style.overflow = "hidden";
+  $("detail").scrollTop = 0;
+  if (id.startsWith("u~")) { renderPlusMember(id.slice(2)); return; }
+  const o = plusOrders.find((x) => x.id === id);
+  if (!o) { $("detailTitle").textContent = "Plus order"; $("detailBody").replaceChildren(h("p", { class: "ad-muted", style: "padding:20px" }, "This order no longer exists.")); return; }
+  renderPlusOrder(o);
+}
+
+function backToPlus() { closeDetail(); if (cameFromApp) history.back(); else go("plus"); setTimeout(() => { menu(); if (current === "plus") renderPlus(); }, 0); }
+
+async function notifyUser(uid, text) {
+  const ref = doc(collection(db, "support_msgs"));
+  return { ref, data: { text, audience: "some", uids: [uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" } };
+}
+
+async function approveOrder(o) {
+  const dup = dupOf(o);
+  const msg = "Approve " + planName(o.months) + " (" + rupees(o.amount) + ") for " + (o.name || o.uid) + "?" +
+    (dup.length ? "\n\nWARNING: " + dup.length + " other order(s) use the same UTR." : "") +
+    (PLUS_PRICE[o.months] && PLUS_PRICE[o.months] !== Number(o.amount) ? "\n\nWARNING: the amount does not match the plan price (" + rupees(PLUS_PRICE[o.months]) + ")." : "") +
+    "\n\nCheck that the money has arrived in your account first.";
+  if (!confirm(msg)) return;
+  try {
+    const snap = await getDoc(doc(db, "users", o.uid));
+    if (!snap.exists()) { toast("This account no longer exists", true); return; }
+    const cur = activeUntil(snap.data());
+    const until = new Date(cur ? cur.getTime() : Date.now());
+    until.setMonth(until.getMonth() + Number(o.months));
+    const upd = { plusUntil: Timestamp.fromDate(until), plusPlan: Number(o.months) };
+    if (!cur) upd.plusSince = serverTimestamp();
+    const n = await notifyUser(o.uid, "Your payment is verified and ZishuChat Plus is now active until " + until.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) +
+      ". Open Customize to personalise your chats, and switch on your blue tick there. Thank you for supporting ZishuChat!");
+    const b = writeBatch(db);
+    b.update(doc(db, "users", o.uid), upd);
+    b.update(doc(db, "plus_orders", o.id), { status: "approved", handledBy: me.email || me.uid, handledAt: serverTimestamp(), until: Timestamp.fromDate(until) });
+    b.set(n.ref, n.data);
+    await b.commit();
+    Object.assign(o, { status: "approved", until, handledBy: me.email || me.uid, handledAt: new Date() });
+    const u = users.get(o.uid); if (u) { u.plusUntil = until; u.plusPlan = Number(o.months); }
+    toast("Approved. Plus is active until " + fmt(until));
+    plusFilter = "pending";
+    backToPlus();
+  } catch (e) { toast(friendlyError(e), true); }
+}
+
+async function rejectOrder(o) {
+  const why = prompt("Reason for rejecting (the user will see this):", "Payment not received / details do not match");
+  if (why === null) return;
+  const reason = why.trim() || "Payment could not be verified";
+  try {
+    const n = await notifyUser(o.uid, "We could not verify your ZishuChat Plus payment (" + planName(o.months) + ", " + rupees(o.amount) + "). Reason: " + reason + ". If you have paid, please submit the request again with the correct UTR and screenshot.");
+    const b = writeBatch(db);
+    b.update(doc(db, "plus_orders", o.id), { status: "rejected", reason, handledBy: me.email || me.uid, handledAt: serverTimestamp() });
+    b.set(n.ref, n.data);
+    await b.commit();
+    Object.assign(o, { status: "rejected", reason, handledBy: me.email || me.uid, handledAt: new Date() });
+    toast("Order rejected");
+    plusFilter = "pending";
+    backToPlus();
+  } catch (e) { toast(friendlyError(e), true); }
+}
+
+async function revokePlus(uid) {
+  const u = users.get(uid);
+  if (!confirm("Remove Plus from " + (u ? nameOf(u) : uid) + " now?")) return;
+  try {
+    const b = writeBatch(db);
+    b.update(doc(db, "users", uid), { plusUntil: deleteField(), plusPlan: deleteField() });
+    await b.commit();
+    if (u) { delete u.plusUntil; delete u.plusPlan; }
+    toast("Plus removed");
+    backToPlus();
+  } catch (e) { toast(friendlyError(e), true); }
+}
+
+async function grantMonths(uid, months) {
+  const u = users.get(uid);
+  if (!confirm("Give " + planName(months) + " of Plus to " + (u ? nameOf(u) : uid) + " for free?")) return;
+  try {
+    const snap = await getDoc(doc(db, "users", uid));
+    const cur = activeUntil(snap.data());
+    const until = new Date(cur ? cur.getTime() : Date.now());
+    until.setMonth(until.getMonth() + months);
+    const upd = { plusUntil: Timestamp.fromDate(until), plusPlan: months };
+    if (!cur) upd.plusSince = serverTimestamp();
+    await updateDoc(doc(db, "users", uid), upd);
+    if (u) { u.plusUntil = until; u.plusPlan = months; }
+    toast("Plus is active until " + fmt(until));
+    renderPlusMember(uid);
+  } catch (e) { toast(friendlyError(e), true); }
+}
+
+function renderPlusMember(uid) {
+  const u = users.get(uid) || { uid, name: "Unknown" };
+  $("detailTitle").textContent = "Plus member";
+  const until = activeUntil(u);
+  const parts = [personCard("Member", uid, u.name, u.username)];
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("dl", { style: "margin:0" },
+    kv("Status", until ? "Active" : "Not active"),
+    kv("Active until", until ? fmt(until) : "—"),
+    kv("Blue tick", u.plusTick ? "Shown" : "Hidden (user's choice)"),
+    kv("Orders", String(plusOrders.filter((o) => o.uid === uid).length)))));
+  const orders = plusOrders.filter((o) => o.uid === uid);
+  if (orders.length) parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Orders"), h("div", { class: "ad-list" }, orders.map(plusRow))));
+  const acts = [];
+  for (const m of [1, 3, 12]) acts.push(h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => grantMonths(uid, m) }, "Gift " + planName(m)));
+  if (until) acts.push(h("button", { class: "ad-btn ad-btn-danger", type: "button", onclick: () => revokePlus(uid) }, "Remove Plus"));
+  parts.push(h("div", { class: "ad-actions" }, acts));
+  $("detailBody").replaceChildren(...parts);
+}
+
+function renderPlusOrder(o) {
+  $("detailTitle").textContent = "Plus order";
+  const st = orderStatus(o);
+  const parts = [];
+  const dup = dupOf(o);
+  if (dup.length) parts.push(h("div", { class: "ad-card ad-pad", style: "border:1.5px solid var(--danger)" },
+    h("b", { style: "color:var(--danger)" }, "Duplicate UTR"),
+    h("p", { class: "ad-muted" }, "The same UTR appears in " + dup.length + " other order(s): " + dup.map((x) => (x.name || x.uid) + " (" + (ORDER_NAMES[orderStatus(x)] || x.status) + ")").join(", ") + ".")));
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("dl", { style: "margin:0" },
+    kv("Status", ORDER_NAMES[st] || st),
+    kv("Plan", planName(o.months)),
+    kv("Amount", rupees(o.amount) + (PLUS_PRICE[o.months] && PLUS_PRICE[o.months] !== Number(o.amount) ? " (plan price is " + rupees(PLUS_PRICE[o.months]) + ")" : "")),
+    kv("Submitted", o.createdAt ? fmt(toDate(o.createdAt)) + " (" + ago(toDate(o.createdAt)) + ")" : "—"),
+    o.handledBy ? kv("Handled by", o.handledBy + (o.handledAt ? " \u00B7 " + ago(toDate(o.handledAt)) : "")) : null,
+    o.reason ? kv("Reject reason", o.reason) : null,
+    o.until ? kv("Plus until", fmt(toDate(o.until))) : null)));
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Payment details"), h("dl", { style: "margin:0" },
+    kv("Name", o.name),
+    kv("Phone", o.phone, o.phone ? copyBtn(o.phone) : null),
+    kv("Email", o.email, o.email ? copyBtn(o.email) : null),
+    kv("UTR / transaction ID", o.utr, o.utr ? copyBtn(o.utr) : null),
+    kv("Paid at", o.paidAt ? fmt(toDate(o.paidAt)) : "—"))));
+  parts.push(personCard("Account", o.uid, o.name, (users.get(o.uid) || {}).username));
+  if (o.screenshot) parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Payment screenshot"),
+    h("a", { href: o.screenshot, target: "_blank", rel: "noopener noreferrer" }, h("img", { class: "ad-shot", src: o.screenshot, alt: "Payment screenshot", loading: "lazy", referrerpolicy: "no-referrer", style: "max-height:520px;object-fit:contain" }))));
+  const acts = [];
+  if (st !== "approved") acts.push(h("button", { class: "ad-btn ad-btn-brand", type: "button", onclick: () => approveOrder(o) }, "Approve & activate Plus"));
+  if (st === "pending") acts.push(h("button", { class: "ad-btn ad-btn-danger", type: "button", onclick: () => rejectOrder(o) }, "Reject"));
+  if (st === "approved") acts.push(h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/u~" + encodeURIComponent(o.uid); } }, "Open member (remove Plus)"));
+  parts.push(h("div", { class: "ad-actions" }, acts));
+  $("detailBody").replaceChildren(...parts.filter(Boolean));
 }
 
 // ------------------------------------------------------------------ reports
@@ -924,7 +1142,7 @@ function tabBlockedUsers(u, panel) {
 }
 
 const groupAv = (g, big) => avatar({ name: g.name || "Group", photoUrl: g.photoUrl || "" }, big);
-function openGroup(id) { cameFromApp = true; returnTab = "groups"; location.hash = "#/" + (current === "reports" ? "users" : current) + "/g~" + encodeURIComponent(id); }
+function openGroup(id) { cameFromApp = true; returnTab = "groups"; location.hash = "#/" + (current === "reports" || current === "plus" ? "users" : current) + "/g~" + encodeURIComponent(id); }
 let returnTab = null;
 
 async function tabGroups(u, panel) {
