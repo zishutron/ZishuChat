@@ -260,3 +260,8 @@ textarea{resize:vertical;min-height:84px}
 .ad-pickbar{position:sticky;bottom:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding:12px;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:0 -6px 20px rgba(0,0,0,.08)}
 .ad-pickbar-l{display:grid;flex:1;min-width:110px}
 .ad-prev-av{background:#fff}
+
+.ad-grid2{grid-template-columns:1fr 1fr}
+@media (max-width:640px){.ad-grid2{grid-template-columns:1fr}}
+.ad-promos{display:grid;gap:12px}
+.ad-promo-code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:1.15rem;letter-spacing:.04em}
