@@ -846,10 +846,9 @@ function tabPlus(u, panel, after) {
   const redo = after || (() => tabPlus(u, panel));
   const until = activeUntil(u);
   const orders = plusOrders.filter((o) => o.uid === u.uid);
-  const num = h("input", { type: "number", min: "1", max: "3650", value: "1", class: "ad-search ad-search-flat", style: "max-width:110px" });
-  const unit = h("select", null, [["days", "Days"], ["months", "Months"], ["years", "Years"]].map(([k, l]) => h("option", { value: k, selected: k === "months" }, l)));
-  const notify = h("input", { type: "checkbox", checked: true });
-  const date = h("input", { type: "date", class: "ad-search ad-search-flat" });
+  const num = h("input", { type: "number", min: "1", max: "3650", value: "1", class: "ad-input", style: "width:96px" });
+  const unit = h("select", { class: "ad-input", style: "width:auto" }, [["days", "Days"], ["months", "Months"], ["years", "Years"]].map(([k, l]) => h("option", { value: k, selected: k === "months" }, l)));
+  const notify = h("input", { type: "checkbox", checked: true, style: "width:20px;height:20px;flex:none;padding:0" });
   const run = async (fn) => { try { await fn(); redo(); } catch (e) { toast(e.message || friendlyError(e), true); } };
   const give = h("button", { class: "ad-btn ad-btn-brand", type: "button", onclick: () => {
     const n = Math.floor(Number(num.value));
@@ -858,13 +857,6 @@ function tabPlus(u, panel, after) {
     if (!confirm("Give " + n + " " + unit.value + " of Plus to " + nameOf(u) + "?\nPlus will run until " + fmt(to) + ".")) return;
     run(async () => { await writePlus(u.uid, to, notify.checked ? "You have received ZishuChat Plus as a gift from the ZishuChat team. It is active until " + longDate(to) + ". Enjoy!" : ""); toast("Plus is active until " + fmt(to)); });
   } }, "Give Plus");
-  const setEnd = h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => {
-    if (!date.value) { toast("Pick a date first", true); return; }
-    const to = new Date(date.value + "T23:59:00");
-    if (to.getTime() <= Date.now()) { toast("Pick a date in the future, or use Remove Plus", true); return; }
-    if (!confirm("Set the end of Plus for " + nameOf(u) + " to " + fmt(to) + "?")) return;
-    run(async () => { await writePlus(u.uid, to, ""); toast("Plus now ends " + fmt(to)); });
-  } }, "Set end date");
   const parts = [
     h("dl", { style: "margin:0" },
       kv("Status", until ? "Active" : "Not active"),
@@ -872,11 +864,9 @@ function tabPlus(u, panel, after) {
       kv("Blue tick", until ? (u.plusTickOff ? "Hidden (user's choice)" : "Shown") : "—"),
       kv("Orders", String(orders.length))),
     h("h3", { class: "ad-h2", style: "margin-top:18px" }, "Give Plus"),
-    h("p", { class: "ad-muted" }, "Adds time on top of what the user already has. Use it for gifts, support cases or to correct a mistake."),
+    h("p", { class: "ad-muted" }, "Adds time on top of what the user already has. When the time is over, Plus turns off by itself and the user's look and sounds go back to the defaults."),
     h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0" }, num, unit, give),
     h("label", { class: "ad-muted", style: "display:flex;gap:8px;align-items:center;font-size:.9rem" }, notify, "Tell the user in the Support chat"),
-    h("h3", { class: "ad-h2", style: "margin-top:18px" }, "Set exact end date"),
-    h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0" }, date, setEnd),
   ];
   if (until) parts.push(h("div", { class: "ad-actions" }, h("button", { class: "ad-btn ad-btn-danger", type: "button", onclick: () => revokePlus(u.uid, redo) }, "Remove Plus")));
   if (orders.length) parts.push(h("h3", { class: "ad-h2", style: "margin-top:18px" }, "Orders"), h("div", { class: "ad-list" }, orders.map(plusRow)));
@@ -992,19 +982,19 @@ async function renderPromos() {
 }
 
 function promoForm() {
-  const code = h("input", { class: "ad-search ad-search-flat", placeholder: "CODE (A-Z, 0-9)", maxlength: "32", autocomplete: "off", style: "text-transform:uppercase;font-family:monospace" });
+  const code = h("input", { class: "ad-input", placeholder: "CODE (A-Z, 0-9)", maxlength: "32", autocomplete: "off", style: "text-transform:uppercase;font-family:monospace" });
   const gen = h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { code.value = genCode(); } }, "Generate");
-  const title = h("input", { class: "ad-search ad-search-flat", placeholder: "Note for yourself (optional)", maxlength: "80" });
+  const title = h("input", { class: "ad-input", placeholder: "Note for yourself (optional)", maxlength: "80" });
   const type = h("select", null, [["free", "Free Plus (gift days)"], ["percent", "Percent off"], ["flat", "Flat \u20B9 off"]].map(([k, l]) => h("option", { value: k }, l)));
-  const val = h("input", { type: "number", min: "1", class: "ad-search ad-search-flat", value: "365" });
+  const val = h("input", { type: "number", min: "1", class: "ad-input", value: "365" });
   const valLabel = h("span", { class: "ad-label" }, "Free days");
   const presets = h("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:6px" },
     [[30, "1 month"], [90, "3 months"], [180, "6 months"], [365, "1 year"]].map(([d, l]) => h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { val.value = d; } }, l)));
   const minM = h("select", null, [[0, "Any plan"], [3, "3 months or longer"], [6, "6 months or longer"], [12, "12 months only"]].map(([k, l]) => h("option", { value: k }, l)));
   const minRow = h("div", null, h("span", { class: "ad-label" }, "Works on"), minM);
   const valid = h("select", null, [["1", "1 day"], ["3", "3 days"], ["7", "1 week"], ["30", "30 days"], ["date", "Until a date\u2026"], ["never", "Until I delete it"]].map(([k, l]) => h("option", { value: k, selected: k === "never" }, l)));
-  const until = h("input", { type: "date", class: "ad-search ad-search-flat", hidden: true });
-  const max = h("input", { type: "number", min: "0", value: "0", class: "ad-search ad-search-flat" });
+  const until = h("input", { type: "date", class: "ad-input", hidden: true });
+  const max = h("input", { type: "number", min: "0", value: "0", class: "ad-input" });
   function sync() {
     const t = type.value;
     valLabel.textContent = t === "free" ? "Free days" : t === "percent" ? "Percent off (1-99)" : "Rupees off";
