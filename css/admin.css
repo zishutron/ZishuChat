@@ -265,3 +265,4 @@ textarea{resize:vertical;min-height:84px}
 @media (max-width:640px){.ad-grid2{grid-template-columns:1fr}}
 .ad-promos{display:grid;gap:12px}
 .ad-promo-code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:1.15rem;letter-spacing:.04em}
+.ad-input{width:100%;font:500 1rem var(--body);padding:.8em 1em}
