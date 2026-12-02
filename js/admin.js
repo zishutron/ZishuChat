@@ -7,7 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, collection, collectionGroup, doc, getDoc, getDocs, query, where,
-  setDoc, updateDoc, deleteDoc, serverTimestamp, Timestamp, writeBatch, deleteField
+  setDoc, updateDoc, deleteDoc, serverTimestamp, Timestamp, writeBatch, deleteField, runTransaction, increment
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // Same Firebase project as the Android app (values from AppConfig.java).
@@ -273,6 +273,7 @@ const ICONS = {
   plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
   arrow: "M9 6l6 6-6 6",
   flag: "M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z",
+  tag: "M21.4 11.6l-9-9A2 2 0 0 0 11 2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 .6 1.4l9 9a2 2 0 0 0 2.8 0l7-7a2 2 0 0 0 0-2.8zM6.5 8A1.5 1.5 0 1 1 8 6.5 1.5 1.5 0 0 1 6.5 8z",
   support: "M12 2a8 8 0 0 0-8 8v6a3 3 0 0 0 3 3h2v-7H6v-2a6 6 0 0 1 12 0v2h-3v7h4v1h-5v2h5a2 2 0 0 0 2-2v-9a8 8 0 0 0-8-8z",
 };
 function icon(name, size) {
@@ -296,6 +297,7 @@ const SCREENS = {
   banned: { title: "Banned users", icon: "banned", menu: true, pred: (u) => statusOf(u.uid) === "banned", empty: "Nobody is banned." },
   reports: { title: "Reports", icon: "flag", menu: true, pred: () => true, empty: "No reports here." },
   plus: { title: "Plus orders", icon: "plus", menu: true },
+  promos: { title: "Promo codes", icon: "tag", menu: true },
   support: { title: "Support chat", icon: "support", menu: true },
   new1: { title: "New users · last 24 hours", pred: (u) => isNew(u, DAY), empty: "Nobody joined in the last 24 hours." },
   new7: { title: "New users · last 7 days", pred: (u) => isNew(u, 7 * DAY), empty: "Nobody joined in the last 7 days." },
@@ -327,7 +329,8 @@ function route() {
   }
   closeMenu();
   $("scrDash").hidden = screen !== "dashboard";
-  $("scrList").hidden = screen === "dashboard" || screen === "support";
+  $("scrList").hidden = screen === "dashboard" || screen === "support" || screen === "promos";
+  $("scrPromo").hidden = screen !== "promos";
   $("scrSupport").hidden = screen !== "support";
   if (screen === "support") supportView = uid || "home";
   render();
@@ -599,7 +602,7 @@ function renderList() {
   if ($("scrList").hidden) return;
   const d = SCREENS[current];
   $("listTitle").textContent = d.title;
-  $("search").hidden = current === "reports";
+  $("search").hidden = current === "reports" || current === "plus";
   if (current === "reports") { renderReports(); return; }
   if (current === "plus") { renderPlus(); return; }
   $("reportChips").hidden = true;
@@ -623,6 +626,7 @@ function render() {
   menu();
   if (current === "dashboard") { stats(); rangeChips(); newest(); charts(); }
   else if (current === "support") renderSupport();
+  else if (current === "promos") renderPromos();
   else renderList();
 }
 
@@ -685,22 +689,21 @@ function renderPlus() {
   }));
   let rows;
   if (plusFilter === "members") {
-    const rs = members.filter((u) => !needle || [u.name, u.username, u.uid].filter(Boolean).join(" ").toLowerCase().includes(needle));
+    const rs = members;
     rows = rs.map((u) => h("button", { class: "ad-row", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/u~" + encodeURIComponent(u.uid); } },
       avatar(u), h("div", { class: "ad-who" }, h("b", null, nameOf(u)), h("span", null, "@" + (u.username || "") + " \u00B7 until " + fmt(activeUntil(u)))),
-      h("div", { class: "ad-side" }, h("span", { class: "ad-badge ok" }, "Plus"), h("small", null, u.plusTick ? "Tick on" : "Tick off"))));
-    $("empty").textContent = needle ? "No member matches your search." : "Nobody has an active Plus membership yet.";
+      h("div", { class: "ad-side" }, h("span", { class: "ad-badge ok" }, "Plus"), h("small", null, u.plusTickOff ? "Tick off" : "Tick on"))));
+    $("empty").textContent = "Nobody has an active Plus membership yet.";
     $("listSub").textContent = rs.length + (rs.length === 1 ? " active member" : " active members");
   } else {
-    const rs = plusOrders.filter((o) => (plusFilter === "all" || orderStatus(o) === plusFilter) && (!needle ||
-      [o.name, o.phone, o.email, o.utr, o.uid, planName(o.months)].filter(Boolean).join(" ").toLowerCase().includes(needle)));
+    const rs = plusOrders.filter((o) => plusFilter === "all" || orderStatus(o) === plusFilter);
     rows = rs.map(plusRow);
-    $("empty").textContent = plusError || (needle ? "No order matches your search." : "No orders here.");
+    $("empty").textContent = plusError || "No orders here.";
     $("listSub").textContent = plusError || rs.length + (rs.length === 1 ? " order" : " orders");
   }
   $("list").replaceChildren(...rows.slice(0, shown));
   $("empty").hidden = rows.length > 0;
-  $("search").hidden = false;
+  $("search").hidden = true;
   $("btnMore").hidden = rows.length <= shown;
   $("btnMore").textContent = "Show more (" + (rows.length - shown) + " left)";
 }
@@ -733,100 +736,179 @@ async function notifyUser(uid, text) {
   return { ref, data: { text, audience: "some", uids: [uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" } };
 }
 
+const approving = new Set();
+const longDate = (d) => d.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+
 async function approveOrder(o) {
-  const dup = dupOf(o);
-  const msg = "Approve " + planName(o.months) + " (" + rupees(o.amount) + ") for " + (o.name || o.uid) + "?" +
-    (dup.length ? "\n\nWARNING: " + dup.length + " other order(s) use the same UTR." : "") +
-    (PLUS_PRICE[o.months] && PLUS_PRICE[o.months] !== Number(o.amount) ? "\n\nWARNING: the amount does not match the plan price (" + rupees(PLUS_PRICE[o.months]) + ")." : "") +
-    "\n\nCheck that the money has arrived in your account first.";
-  if (!confirm(msg)) return;
+  if (approving.has(o.id)) return; // a double tap must never approve twice
+  approving.add(o.id);
+  document.querySelectorAll("#detailBody .ad-actions button").forEach((x) => { x.disabled = true; });
   try {
-    const snap = await getDoc(doc(db, "users", o.uid));
-    if (!snap.exists()) { toast("This account no longer exists", true); return; }
-    const cur = activeUntil(snap.data());
-    const until = new Date(cur ? cur.getTime() : Date.now());
-    until.setMonth(until.getMonth() + Number(o.months));
-    const upd = { plusUntil: Timestamp.fromDate(until), plusPlan: Number(o.months) };
-    if (!cur) upd.plusSince = serverTimestamp();
-    const n = await notifyUser(o.uid, "Your payment is verified and ZishuChat Plus is now active until " + until.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) +
-      ". Open Customize to personalise your chats, and switch on your blue tick there. Thank you for supporting ZishuChat!");
-    const b = writeBatch(db);
-    b.update(doc(db, "users", o.uid), upd);
-    b.update(doc(db, "plus_orders", o.id), { status: "approved", handledBy: me.email || me.uid, handledAt: serverTimestamp(), until: Timestamp.fromDate(until) });
-    b.set(n.ref, n.data);
-    await b.commit();
+    const dup = dupOf(o);
+    const msg = "Approve " + planName(o.months) + " (" + rupees(o.amount) + ") for " + (o.name || o.uid) + "?" +
+      (dup.length ? "\n\nWARNING: " + dup.length + " other order(s) use the same UTR." : "") +
+      (!o.promo && PLUS_PRICE[o.months] && PLUS_PRICE[o.months] !== Number(o.amount) ? "\n\nWARNING: the amount does not match the plan price (" + rupees(PLUS_PRICE[o.months]) + ")." : "") +
+      "\n\nCheck that the money has arrived in your account first.";
+    if (!confirm(msg)) { renderPlusOrder(o); return; }
+    const oref = doc(db, "plus_orders", o.id), uref = doc(db, "users", o.uid);
+    const nref = doc(collection(db, "support_msgs"));
+    let until;
+    await runTransaction(db, async (tx) => {
+      const os = await tx.get(oref);
+      if (!os.exists() || (os.data().status || "pending") !== "pending") throw new Error("ALREADY_HANDLED");
+      const us = await tx.get(uref);
+      if (!us.exists()) throw new Error("NO_USER");
+      const cur = activeUntil(us.data());
+      until = new Date(cur ? cur.getTime() : Date.now());
+      until.setMonth(until.getMonth() + Number(os.data().months));
+      const upd = { plusUntil: Timestamp.fromDate(until), plusPlan: Number(os.data().months) };
+      if (!cur) upd.plusSince = serverTimestamp();
+      tx.update(uref, upd);
+      tx.update(oref, { status: "approved", handledBy: me.email || me.uid, handledAt: serverTimestamp(), until: Timestamp.fromDate(until) });
+      tx.set(nref, { text: "Your payment is verified and ZishuChat Plus is now active until " + longDate(until) + ". Open Customize to personalise your chats, and manage your blue tick there. Thank you for supporting ZishuChat!",
+        audience: "some", uids: [o.uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" });
+    });
     Object.assign(o, { status: "approved", until, handledBy: me.email || me.uid, handledAt: new Date() });
     const u = users.get(o.uid); if (u) { u.plusUntil = until; u.plusPlan = Number(o.months); }
     toast("Approved. Plus is active until " + fmt(until));
     plusFilter = "pending";
     backToPlus();
-  } catch (e) { toast(friendlyError(e), true); }
+  } catch (e) {
+    if (e && e.message === "ALREADY_HANDLED") { toast("This order was already handled", true); await loadPlus(); const f = plusOrders.find((x) => x.id === o.id); if (f) renderPlusOrder(f); }
+    else if (e && e.message === "NO_USER") toast("This account no longer exists", true);
+    else toast(friendlyError(e), true);
+  } finally { approving.delete(o.id); }
 }
 
 async function rejectOrder(o) {
+  if (approving.has(o.id)) return;
   const why = prompt("Reason for rejecting (the user will see this):", "Payment not received / details do not match");
   if (why === null) return;
+  approving.add(o.id);
   const reason = why.trim() || "Payment could not be verified";
   try {
-    const n = await notifyUser(o.uid, "We could not verify your ZishuChat Plus payment (" + planName(o.months) + ", " + rupees(o.amount) + "). Reason: " + reason + ". If you have paid, please submit the request again with the correct UTR and screenshot.");
-    const b = writeBatch(db);
-    b.update(doc(db, "plus_orders", o.id), { status: "rejected", reason, handledBy: me.email || me.uid, handledAt: serverTimestamp() });
-    b.set(n.ref, n.data);
-    await b.commit();
+    const oref = doc(db, "plus_orders", o.id), nref = doc(collection(db, "support_msgs"));
+    await runTransaction(db, async (tx) => {
+      const os = await tx.get(oref);
+      if (!os.exists() || (os.data().status || "pending") !== "pending") throw new Error("ALREADY_HANDLED");
+      tx.update(oref, { status: "rejected", reason, handledBy: me.email || me.uid, handledAt: serverTimestamp() });
+      tx.set(nref, { text: "We could not verify your ZishuChat Plus payment (" + planName(o.months) + ", " + rupees(o.amount) + "). Reason: " + reason + ". If you have paid, please submit the request again with the correct UTR and screenshot.",
+        audience: "some", uids: [o.uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" });
+      if (o.promo) { // give the promo code back so the user can try again
+        tx.delete(doc(db, "promos", o.promo, "redemptions", o.uid));
+        tx.update(doc(db, "promos", o.promo), { used: increment(-1) });
+      }
+    });
     Object.assign(o, { status: "rejected", reason, handledBy: me.email || me.uid, handledAt: new Date() });
     toast("Order rejected");
     plusFilter = "pending";
     backToPlus();
-  } catch (e) { toast(friendlyError(e), true); }
+  } catch (e) {
+    toast(e && e.message === "ALREADY_HANDLED" ? "This order was already handled" : friendlyError(e), true);
+  } finally { approving.delete(o.id); }
 }
 
-async function revokePlus(uid) {
+/** Extends (or starts) Plus for a user by days / months / years, or sets the exact end. */
+async function writePlus(uid, until, note) {
   const u = users.get(uid);
-  if (!confirm("Remove Plus from " + (u ? nameOf(u) : uid) + " now?")) return;
+  const snap = await getDoc(doc(db, "users", uid));
+  if (!snap.exists()) throw new Error("This account no longer exists");
+  const upd = { plusUntil: Timestamp.fromDate(until), plusPlan: 0 };
+  if (!activeUntil(snap.data())) upd.plusSince = serverTimestamp();
+  const b = writeBatch(db);
+  b.update(doc(db, "users", uid), upd);
+  if (note) b.set(doc(collection(db, "support_msgs")), { text: note, audience: "some", uids: [uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" });
+  await b.commit();
+  if (u) { u.plusUntil = until; u.plusPlan = 0; }
+}
+
+function addTime(base, n, unit) {
+  const d = new Date(base);
+  if (unit === "days") d.setDate(d.getDate() + n);
+  else if (unit === "years") d.setFullYear(d.getFullYear() + n);
+  else d.setMonth(d.getMonth() + n);
+  return d;
+}
+
+async function revokePlus(uid, after) {
+  const u = users.get(uid);
+  if (!confirm("Remove Plus from " + (u ? nameOf(u) : uid) + " now? Their themes, fonts and sounds go back to the defaults.")) return;
   try {
-    const b = writeBatch(db);
-    b.update(doc(db, "users", uid), { plusUntil: deleteField(), plusPlan: deleteField() });
-    await b.commit();
+    await updateDoc(doc(db, "users", uid), { plusUntil: deleteField(), plusPlan: deleteField() });
     if (u) { delete u.plusUntil; delete u.plusPlan; }
     toast("Plus removed");
-    backToPlus();
+    after();
   } catch (e) { toast(friendlyError(e), true); }
 }
 
-async function grantMonths(uid, months) {
-  const u = users.get(uid);
-  if (!confirm("Give " + planName(months) + " of Plus to " + (u ? nameOf(u) : uid) + " for free?")) return;
-  try {
-    const snap = await getDoc(doc(db, "users", uid));
-    const cur = activeUntil(snap.data());
-    const until = new Date(cur ? cur.getTime() : Date.now());
-    until.setMonth(until.getMonth() + months);
-    const upd = { plusUntil: Timestamp.fromDate(until), plusPlan: months };
-    if (!cur) upd.plusSince = serverTimestamp();
-    await updateDoc(doc(db, "users", uid), upd);
-    if (u) { u.plusUntil = until; u.plusPlan = months; }
-    toast("Plus is active until " + fmt(until));
-    renderPlusMember(uid);
-  } catch (e) { toast(friendlyError(e), true); }
+/** "ZishuChat Plus" panel: give any amount of time, set an exact end date, or remove Plus. Used in every user's profile. */
+function tabPlus(u, panel, after) {
+  const redo = after || (() => tabPlus(u, panel));
+  const until = activeUntil(u);
+  const orders = plusOrders.filter((o) => o.uid === u.uid);
+  const num = h("input", { type: "number", min: "1", max: "3650", value: "1", class: "ad-search ad-search-flat", style: "max-width:110px" });
+  const unit = h("select", null, [["days", "Days"], ["months", "Months"], ["years", "Years"]].map(([k, l]) => h("option", { value: k, selected: k === "months" }, l)));
+  const notify = h("input", { type: "checkbox", checked: true });
+  const date = h("input", { type: "date", class: "ad-search ad-search-flat" });
+  const run = async (fn) => { try { await fn(); redo(); } catch (e) { toast(e.message || friendlyError(e), true); } };
+  const give = h("button", { class: "ad-btn ad-btn-brand", type: "button", onclick: () => {
+    const n = Math.floor(Number(num.value));
+    if (!(n >= 1 && n <= 3650)) { toast("Enter a number from 1 to 3650", true); return; }
+    const to = addTime(until || Date.now(), n, unit.value);
+    if (!confirm("Give " + n + " " + unit.value + " of Plus to " + nameOf(u) + "?\nPlus will run until " + fmt(to) + ".")) return;
+    run(async () => { await writePlus(u.uid, to, notify.checked ? "You have received ZishuChat Plus as a gift from the ZishuChat team. It is active until " + longDate(to) + ". Enjoy!" : ""); toast("Plus is active until " + fmt(to)); });
+  } }, "Give Plus");
+  const setEnd = h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => {
+    if (!date.value) { toast("Pick a date first", true); return; }
+    const to = new Date(date.value + "T23:59:00");
+    if (to.getTime() <= Date.now()) { toast("Pick a date in the future, or use Remove Plus", true); return; }
+    if (!confirm("Set the end of Plus for " + nameOf(u) + " to " + fmt(to) + "?")) return;
+    run(async () => { await writePlus(u.uid, to, ""); toast("Plus now ends " + fmt(to)); });
+  } }, "Set end date");
+  const parts = [
+    h("dl", { style: "margin:0" },
+      kv("Status", until ? "Active" : "Not active"),
+      kv("Active until", until ? fmt(until) : "—"),
+      kv("Blue tick", until ? (u.plusTickOff ? "Hidden (user's choice)" : "Shown") : "—"),
+      kv("Orders", String(orders.length))),
+    h("h3", { class: "ad-h2", style: "margin-top:18px" }, "Give Plus"),
+    h("p", { class: "ad-muted" }, "Adds time on top of what the user already has. Use it for gifts, support cases or to correct a mistake."),
+    h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0" }, num, unit, give),
+    h("label", { class: "ad-muted", style: "display:flex;gap:8px;align-items:center;font-size:.9rem" }, notify, "Tell the user in the Support chat"),
+    h("h3", { class: "ad-h2", style: "margin-top:18px" }, "Set exact end date"),
+    h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0" }, date, setEnd),
+  ];
+  if (until) parts.push(h("div", { class: "ad-actions" }, h("button", { class: "ad-btn ad-btn-danger", type: "button", onclick: () => revokePlus(u.uid, redo) }, "Remove Plus")));
+  if (orders.length) parts.push(h("h3", { class: "ad-h2", style: "margin-top:18px" }, "Orders"), h("div", { class: "ad-list" }, orders.map(plusRow)));
+  panel.replaceChildren(...parts);
 }
 
 function renderPlusMember(uid) {
   const u = users.get(uid) || { uid, name: "Unknown" };
   $("detailTitle").textContent = "Plus member";
-  const until = activeUntil(u);
-  const parts = [personCard("Member", uid, u.name, u.username)];
-  parts.push(h("div", { class: "ad-card ad-pad" }, h("dl", { style: "margin:0" },
-    kv("Status", until ? "Active" : "Not active"),
-    kv("Active until", until ? fmt(until) : "—"),
-    kv("Blue tick", u.plusTick ? "Shown" : "Hidden (user's choice)"),
-    kv("Orders", String(plusOrders.filter((o) => o.uid === uid).length)))));
-  const orders = plusOrders.filter((o) => o.uid === uid);
-  if (orders.length) parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Orders"), h("div", { class: "ad-list" }, orders.map(plusRow))));
-  const acts = [];
-  for (const m of [1, 3, 12]) acts.push(h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => grantMonths(uid, m) }, "Gift " + planName(m)));
-  if (until) acts.push(h("button", { class: "ad-btn ad-btn-danger", type: "button", onclick: () => revokePlus(uid) }, "Remove Plus"));
-  parts.push(h("div", { class: "ad-actions" }, acts));
-  $("detailBody").replaceChildren(...parts);
+  const box = h("div", { class: "ad-card ad-pad" });
+  tabPlus(u, box, () => renderPlusMember(uid));
+  $("detailBody").replaceChildren(personCard("Member", uid, u.name, u.username), box);
+}
+
+async function promoCheck(o) {
+  let text;
+  try {
+    const sn = await getDoc(doc(db, "promos", o.promo));
+    if (!sn.exists()) text = "This code no longer exists.";
+    else {
+      const p = sn.data(), base = PLUS_PRICE[o.months] || Number(o.listPrice) || 0;
+      let exp = base;
+      if (p.minMonths && Number(o.months) < p.minMonths) text = "Code needs a plan of " + p.minMonths + "+ months (expected " + rupees(base) + ").";
+      else {
+        if (p.type === "percent") exp = Math.max(1, base - Math.round(base * p.value / 100));
+        else if (p.type === "flat") exp = Math.max(1, base - p.value);
+        text = Number(o.amount) === exp ? "OK: " + describePromo(p) + " \u2192 expected " + rupees(exp) + "." : "MISMATCH: " + describePromo(p) + " \u2192 expected " + rupees(exp) + " but the order says " + rupees(o.amount) + ".";
+      }
+    }
+  } catch (e) { text = friendlyError(e); }
+  const el = document.querySelector("#promoCheck dd");
+  if (el) { el.textContent = text; if (/MISMATCH|needs|no longer/.test(text)) el.style.color = "var(--danger)"; }
 }
 
 function renderPlusOrder(o) {
@@ -840,7 +922,9 @@ function renderPlusOrder(o) {
   parts.push(h("div", { class: "ad-card ad-pad" }, h("dl", { style: "margin:0" },
     kv("Status", ORDER_NAMES[st] || st),
     kv("Plan", planName(o.months)),
-    kv("Amount", rupees(o.amount) + (PLUS_PRICE[o.months] && PLUS_PRICE[o.months] !== Number(o.amount) ? " (plan price is " + rupees(PLUS_PRICE[o.months]) + ")" : "")),
+    kv("Amount", rupees(o.amount) + (!o.promo && PLUS_PRICE[o.months] && PLUS_PRICE[o.months] !== Number(o.amount) ? " (plan price is " + rupees(PLUS_PRICE[o.months]) + ")" : "")),
+    o.promo ? kv("Promo code", o.promo + " \u00B7 list price " + rupees(o.listPrice || PLUS_PRICE[o.months])) : null,
+    o.promo ? h("div", { class: "ad-kv", id: "promoCheck" }, h("dt", null, "Promo check"), h("dd", null, "Checking…")) : null,
     kv("Submitted", o.createdAt ? fmt(toDate(o.createdAt)) + " (" + ago(toDate(o.createdAt)) + ")" : "—"),
     o.handledBy ? kv("Handled by", o.handledBy + (o.handledAt ? " \u00B7 " + ago(toDate(o.handledAt)) : "")) : null,
     o.reason ? kv("Reject reason", o.reason) : null,
@@ -851,6 +935,7 @@ function renderPlusOrder(o) {
     kv("Email", o.email, o.email ? copyBtn(o.email) : null),
     kv("UTR / transaction ID", o.utr, o.utr ? copyBtn(o.utr) : null),
     kv("Paid at", o.paidAt ? fmt(toDate(o.paidAt)) : "—"))));
+  if (o.promo) promoCheck(o);
   parts.push(personCard("Account", o.uid, o.name, (users.get(o.uid) || {}).username));
   if (o.screenshot) parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Payment screenshot"),
     h("a", { href: o.screenshot, target: "_blank", rel: "noopener noreferrer" }, h("img", { class: "ad-shot", src: o.screenshot, alt: "Payment screenshot", loading: "lazy", referrerpolicy: "no-referrer", style: "max-height:520px;object-fit:contain" }))));
@@ -860,6 +945,162 @@ function renderPlusOrder(o) {
   if (st === "approved") acts.push(h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/u~" + encodeURIComponent(o.uid); } }, "Open member (remove Plus)"));
   parts.push(h("div", { class: "ad-actions" }, acts));
   $("detailBody").replaceChildren(...parts.filter(Boolean));
+}
+
+// ------------------------------------------------------------------ promo codes
+let promos = [];
+let promoLoaded = false;
+let promoError = "";
+const promoExpiry = (p) => toDate(p.expiresAt);
+const promoState = (p) => {
+  if (p.active === false) return ["Disabled", "suspended"];
+  const ex = promoExpiry(p);
+  if (ex && ex.getTime() <= Date.now()) return ["Expired", "banned"];
+  if (p.maxUses > 0 && (p.used || 0) >= p.maxUses) return ["Used up", "banned"];
+  return ["Active", "ok"];
+};
+function describePromo(p) {
+  const w = p.type === "free" ? p.value + " days of Plus free" : p.type === "percent" ? p.value + "% off" : rupees(p.value) + " off";
+  return w + (p.type !== "free" && p.minMonths > 1 ? " on plans of " + p.minMonths + "+ months" : "");
+}
+async function loadPromos() {
+  try {
+    const rs = await getDocs(collection(db, "promos"));
+    promos = rs.docs.map((d) => ({ id: d.id, ...d.data() }));
+    promos.sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0));
+    promoError = "";
+  } catch (e) {
+    promos = [];
+    promoError = /permission/i.test(String(e && (e.code || e.message))) ? "Promo codes are not readable yet. Publish the latest Firestore rules (v18)." : friendlyError(e);
+  }
+  promoLoaded = true;
+}
+function genCode() {
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let c = "ZISHU";
+  const r = crypto.getRandomValues(new Uint8Array(5));
+  for (const x of r) c += A[x % A.length];
+  return c;
+}
+
+async function renderPromos() {
+  const box = $("promoBody");
+  if (!promoLoaded) { box.replaceChildren(h("p", { class: "ad-muted", style: "padding:20px" }, "Loading…")); await loadPromos(); }
+  box.replaceChildren(promoForm(), h("h2", { class: "ad-h2", style: "margin:22px 4px 10px" }, "Your codes (" + promos.length + ")"),
+    promoError ? h("p", { class: "ad-muted", style: "padding:14px;color:var(--danger)" }, promoError) : null,
+    promos.length ? h("div", { class: "ad-promos" }, promos.map(promoCard)) : (promoError ? null : h("p", { class: "ad-muted", style: "padding:14px" }, "No promo codes yet. Create your first one above.")));
+}
+
+function promoForm() {
+  const code = h("input", { class: "ad-search ad-search-flat", placeholder: "CODE (A-Z, 0-9)", maxlength: "32", autocomplete: "off", style: "text-transform:uppercase;font-family:monospace" });
+  const gen = h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { code.value = genCode(); } }, "Generate");
+  const title = h("input", { class: "ad-search ad-search-flat", placeholder: "Note for yourself (optional)", maxlength: "80" });
+  const type = h("select", null, [["free", "Free Plus (gift days)"], ["percent", "Percent off"], ["flat", "Flat \u20B9 off"]].map(([k, l]) => h("option", { value: k }, l)));
+  const val = h("input", { type: "number", min: "1", class: "ad-search ad-search-flat", value: "365" });
+  const valLabel = h("span", { class: "ad-label" }, "Free days");
+  const presets = h("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:6px" },
+    [[30, "1 month"], [90, "3 months"], [180, "6 months"], [365, "1 year"]].map(([d, l]) => h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { val.value = d; } }, l)));
+  const minM = h("select", null, [[0, "Any plan"], [3, "3 months or longer"], [6, "6 months or longer"], [12, "12 months only"]].map(([k, l]) => h("option", { value: k }, l)));
+  const minRow = h("div", null, h("span", { class: "ad-label" }, "Works on"), minM);
+  const valid = h("select", null, [["1", "1 day"], ["3", "3 days"], ["7", "1 week"], ["30", "30 days"], ["date", "Until a date\u2026"], ["never", "Until I delete it"]].map(([k, l]) => h("option", { value: k, selected: k === "never" }, l)));
+  const until = h("input", { type: "date", class: "ad-search ad-search-flat", hidden: true });
+  const max = h("input", { type: "number", min: "0", value: "0", class: "ad-search ad-search-flat" });
+  function sync() {
+    const t = type.value;
+    valLabel.textContent = t === "free" ? "Free days" : t === "percent" ? "Percent off (1-99)" : "Rupees off";
+    presets.hidden = t !== "free";
+    minRow.hidden = t === "free";
+    if (t === "free") val.value = 365; else if (t === "percent") val.value = 50; else val.value = 50;
+  }
+  type.addEventListener("change", sync);
+  valid.addEventListener("change", () => { until.hidden = valid.value !== "date"; });
+  sync();
+  const make = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, "Create promo code");
+  make.onclick = async () => {
+    const c = code.value.trim().toUpperCase();
+    const v = Math.floor(Number(val.value));
+    if (!/^[A-Z0-9_-]{3,32}$/.test(c)) { toast("Code: 3-32 letters, digits, - or _", true); return; }
+    if (!(v >= 1)) { toast("Enter a value", true); return; }
+    if (type.value === "percent" && v > 99) { toast("Percent must be 1-99. For 100% use Free Plus.", true); return; }
+    if (type.value === "free" && v > 3650) { toast("Free days can be at most 3650", true); return; }
+    let exp = null;
+    if (valid.value === "date") {
+      if (!until.value) { toast("Pick the last day", true); return; }
+      exp = new Date(until.value + "T23:59:59");
+      if (exp.getTime() <= Date.now()) { toast("That date is in the past", true); return; }
+    } else if (valid.value !== "never") exp = new Date(Date.now() + Number(valid.value) * 86400000);
+    make.disabled = true;
+    try {
+      const ref = doc(db, "promos", c);
+      if ((await getDoc(ref)).exists()) { toast("This code already exists", true); return; }
+      await setDoc(ref, { code: c, title: title.value.trim(), type: type.value, value: v, minMonths: type.value === "free" ? 0 : Number(minM.value),
+        maxUses: Math.max(0, Math.floor(Number(max.value) || 0)), used: 0, active: true, expiresAt: exp ? Timestamp.fromDate(exp) : null,
+        createdAt: serverTimestamp(), by: me.email || me.uid });
+      toast("Promo code " + c + " created");
+      await loadPromos();
+      renderPromos();
+    } catch (e) { toast(friendlyError(e), true); } finally { make.disabled = false; }
+  };
+  const field = (label, el, extra) => h("div", null, h("span", { class: "ad-label" }, label), el, extra || null);
+  return h("div", { class: "ad-card ad-pad" },
+    h("h2", { class: "ad-h2" }, "New promo code"),
+    h("div", { class: "ad-form ad-grid2" },
+      h("div", null, h("span", { class: "ad-label" }, "Code"), h("div", { style: "display:flex;gap:8px" }, code, gen)),
+      field("Note", title),
+      field("What it gives", type),
+      h("div", null, valLabel, val, presets),
+      minRow,
+      field("Valid for", valid, until),
+      field("Max uses (0 = unlimited)", max)),
+    h("div", { class: "ad-actions" }, make));
+}
+
+function promoCard(p) {
+  const [label, cls] = promoState(p);
+  const ex = promoExpiry(p);
+  const info = [describePromo(p), ex ? "ends " + fmt(ex) : "no end date", "used " + (p.used || 0) + (p.maxUses > 0 ? "/" + p.maxUses : "")].join(" \u00B7 ");
+  const slot = h("div");
+  return h("div", { class: "ad-card ad-pad ad-promo" },
+    h("div", { style: "display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap" },
+      h("b", { class: "ad-promo-code" }, p.id), h("span", { class: "ad-badge " + cls }, label)),
+    p.title ? h("p", { class: "ad-muted", style: "margin:4px 0" }, p.title) : null,
+    h("p", { style: "margin:6px 0" }, info),
+    h("div", { class: "ad-actions", style: "margin-top:8px" },
+      h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => copy(p.id) }, "Copy"),
+      h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: async () => { try { await updateDoc(doc(db, "promos", p.id), { active: p.active === false }); p.active = p.active === false; renderPromos(); } catch (e) { toast(friendlyError(e), true); } } }, p.active === false ? "Enable" : "Disable"),
+      h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => showRedemptions(p, slot) }, "Who used it"),
+      h("button", { class: "ad-btn ad-btn-danger ad-sm", type: "button", onclick: () => deletePromo(p) }, "Delete")),
+    slot);
+}
+
+async function showRedemptions(p, slot) {
+  slot.replaceChildren(h("p", { class: "ad-muted" }, "Loading…"));
+  try {
+    const rs = await getDocs(collection(db, "promos", p.id, "redemptions"));
+    const rows = rs.docs.map((d) => ({ uid: d.id, ...d.data() })).sort((a, b) => (toDate(b.ts)?.getTime() || 0) - (toDate(a.ts)?.getTime() || 0));
+    slot.replaceChildren(rows.length ? h("div", { class: "ad-list", style: "margin-top:8px" }, rows.map((r) => {
+      const u = users.get(r.uid) || { uid: r.uid, name: "Unknown" };
+      return h("button", { class: "ad-row", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/users/" + encodeURIComponent(r.uid); } },
+        avatar(u), h("div", { class: "ad-who" }, h("b", null, nameOf(u)), h("span", null, "@" + (u.username || "") + " \u00B7 " + (r.type === "free" ? "got free Plus" : "paid " + rupees(r.amount)))),
+        h("div", { class: "ad-side" }, h("small", null, ago(toDate(r.ts)))));
+    })) : h("p", { class: "ad-muted", style: "margin-top:8px" }, "Nobody has used this code yet."));
+  } catch (e) { slot.replaceChildren(h("p", { class: "ad-muted", style: "color:var(--danger)" }, friendlyError(e))); }
+}
+
+async function deletePromo(p) {
+  if (!confirm("Delete code " + p.id + "? It stops working immediately. Plus that users already got stays.")) return;
+  try {
+    const rs = await getDocs(collection(db, "promos", p.id, "redemptions"));
+    for (let i = 0; i < rs.docs.length; i += 400) {
+      const b = writeBatch(db);
+      rs.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+      await b.commit();
+    }
+    await deleteDoc(doc(db, "promos", p.id));
+    promos = promos.filter((x) => x.id !== p.id);
+    toast("Code deleted");
+    renderPromos();
+  } catch (e) { toast(friendlyError(e), true); }
 }
 
 // ------------------------------------------------------------------ reports
@@ -1020,13 +1261,13 @@ function drawDetail(u) {
       h("p", null, badge(u.uid))));
   const tabs = h("div", { class: "ad-tabs", role: "tablist" });
   const panel = h("div", { class: "ad-card ad-panel" });
-  const defs = [["overview", "Overview"], ["contacts", "Contacts"], ["savedby", "Saved by"], ["blockedby", "Blocked by"], ["blocked", "Blocked users"], ["groups", "Chats & groups"], ["moderation", "Suspend / ban"]];
+  const defs = [["overview", "Overview"], ["contacts", "Contacts"], ["savedby", "Saved by"], ["blockedby", "Blocked by"], ["blocked", "Blocked users"], ["groups", "Chats & groups"], ["plus", "ZishuChat Plus"], ["moderation", "Suspend / ban"]];
   if (u.deleted) defs.length = 1;
   function select(k) {
     tab = k;
     [...tabs.children].forEach((t, i) => t.setAttribute("aria-selected", String(defs[i][0] === k)));
     panel.replaceChildren(h("p", { class: "ad-muted", style: "padding:14px 0" }, "Loading…"));
-    ({ overview: tabOverview, contacts: tabContacts, savedby: tabSavedBy, blockedby: tabBlockedBy, blocked: tabBlockedUsers, groups: tabGroups, moderation: tabModeration })[k](u, panel);
+    ({ overview: tabOverview, contacts: tabContacts, savedby: tabSavedBy, blockedby: tabBlockedBy, blocked: tabBlockedUsers, groups: tabGroups, plus: (x, pn) => tabPlus(x, pn), moderation: tabModeration })[k](u, panel);
   }
   defs.forEach(([k, label]) => tabs.append(h("button", { class: "ad-tab", role: "tab", "aria-selected": String(k === tab), onclick: () => select(k) }, label)));
   body.replaceChildren(...[hero, b && b.active ? banBox(b) : null, tabs, panel].filter(Boolean));
