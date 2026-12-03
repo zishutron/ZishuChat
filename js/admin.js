@@ -273,6 +273,7 @@ const ICONS = {
   plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
   arrow: "M9 6l6 6-6 6",
   flag: "M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z",
+  down: "M12 3v12m0 0l-4-4m4 4l4-4M5 19h14",
   tag: "M21.4 11.6l-9-9A2 2 0 0 0 11 2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 .6 1.4l9 9a2 2 0 0 0 2.8 0l7-7a2 2 0 0 0 0-2.8zM6.5 8A1.5 1.5 0 1 1 8 6.5 1.5 1.5 0 0 1 6.5 8z",
   support: "M12 2a8 8 0 0 0-8 8v6a3 3 0 0 0 3 3h2v-7H6v-2a6 6 0 0 1 12 0v2h-3v7h4v1h-5v2h5a2 2 0 0 0 2-2v-9a8 8 0 0 0-8-8z",
 };
@@ -298,6 +299,7 @@ const SCREENS = {
   reports: { title: "Reports", icon: "flag", menu: true, pred: () => true, empty: "No reports here." },
   plus: { title: "Plus orders", icon: "plus", menu: true },
   promos: { title: "Promo codes", icon: "tag", menu: true },
+  apk: { title: "App download", icon: "down", menu: true },
   support: { title: "Support chat", icon: "support", menu: true },
   new1: { title: "New users · last 24 hours", pred: (u) => isNew(u, DAY), empty: "Nobody joined in the last 24 hours." },
   new7: { title: "New users · last 7 days", pred: (u) => isNew(u, 7 * DAY), empty: "Nobody joined in the last 7 days." },
@@ -329,8 +331,9 @@ function route() {
   }
   closeMenu();
   $("scrDash").hidden = screen !== "dashboard";
-  $("scrList").hidden = screen === "dashboard" || screen === "support" || screen === "promos";
+  $("scrList").hidden = screen === "dashboard" || screen === "support" || screen === "promos" || screen === "apk";
   $("scrPromo").hidden = screen !== "promos";
+  $("scrApk").hidden = screen !== "apk";
   $("scrSupport").hidden = screen !== "support";
   if (screen === "support") supportView = uid || "home";
   render();
@@ -627,6 +630,7 @@ function render() {
   if (current === "dashboard") { stats(); rangeChips(); newest(); charts(); }
   else if (current === "support") renderSupport();
   else if (current === "promos") renderPromos();
+  else if (current === "apk") renderApk();
   else renderList();
 }
 
@@ -935,6 +939,69 @@ function renderPlusOrder(o) {
   if (st === "approved") acts.push(h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/u~" + encodeURIComponent(o.uid); } }, "Open member (remove Plus)"));
   parts.push(h("div", { class: "ad-actions" }, acts));
   $("detailBody").replaceChildren(...parts.filter(Boolean));
+}
+
+// ------------------------------------------------------------------ app download (APK link on the public website)
+let apkCfg = null;
+let apkLoaded = false;
+const APK_PAGE = () => new URL("download.html", location.href).href;
+
+function cleanApkUrl(raw) {
+  let u = String(raw || "").trim();
+  const m = u.match(/^https:\/\/drive\.google\.com\/file\/d\/([\w-]+)/);
+  if (m) u = "https://drive.google.com/uc?export=download&id=" + m[1]; // a Drive share link becomes a direct download link
+  return u;
+}
+
+async function renderApk() {
+  const box = $("apkBody");
+  if (!apkLoaded) {
+    box.replaceChildren(h("p", { class: "ad-muted", style: "padding:20px" }, "Loading…"));
+    try { const sn = await getDoc(doc(db, "config", "app")); apkCfg = sn.exists() ? sn.data() : null; apkLoaded = true; }
+    catch (e) { box.replaceChildren(h("p", { class: "ad-muted", style: "padding:20px;color:var(--danger)" }, /permission/i.test(String(e && (e.code || e.message))) ? "Not allowed. Publish the latest Firestore rules (v19)." : friendlyError(e))); return; }
+  }
+  const cur = apkCfg || {};
+  const url = h("input", { class: "ad-input", type: "url", placeholder: "https://…/ZishuChat.apk", value: cur.apkUrl || "", autocomplete: "off" });
+  const ver = h("input", { class: "ad-input", placeholder: "e.g. 1.4.0", maxlength: "20", value: cur.version || "" });
+  const size = h("input", { class: "ad-input", placeholder: "e.g. 24 MB (optional)", maxlength: "20", value: cur.size || "" });
+  const notes = h("textarea", { class: "ad-input", rows: "5", maxlength: "1500", placeholder: "What is new in this version (one line per change)" }, cur.notes || "");
+  const save = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, cur.apkUrl ? "Save new version" : "Save download link");
+  save.onclick = async () => {
+    const link = cleanApkUrl(url.value);
+    if (!/^https:\/\/[^\s]+$/.test(link)) { toast("Enter a full https:// link", true); return; }
+    if (!ver.value.trim()) { toast("Enter the version name", true); return; }
+    save.disabled = true;
+    try {
+      const hist = Array.isArray(cur.history) ? cur.history.slice() : [];
+      if (cur.apkUrl && (cur.apkUrl !== link || cur.version !== ver.value.trim())) hist.unshift({ url: cur.apkUrl, version: cur.version || "", ts: cur.updatedAt || Timestamp.now() });
+      const data = { apkUrl: link, version: ver.value.trim(), size: size.value.trim(), notes: notes.value.trim(), updatedAt: Timestamp.now(), by: me.email || me.uid, history: hist.slice(0, 10) };
+      await setDoc(doc(db, "config", "app"), data);
+      apkCfg = data;
+      toast("Saved. The website now offers version " + data.version);
+      renderApk();
+    } catch (e) { toast(friendlyError(e), true); } finally { save.disabled = false; }
+  };
+  const field = (label, el, hint) => h("div", null, h("span", { class: "ad-label" }, label), el, hint ? h("small", { class: "ad-muted" }, hint) : null);
+  const live = cur.apkUrl ? h("div", { class: "ad-card ad-pad" },
+    h("h2", { class: "ad-h2" }, "Live on the website"),
+    h("dl", { style: "margin:0" }, kv("Version", cur.version || "—"), kv("Updated", cur.updatedAt ? fmt(toDate(cur.updatedAt)) : "—"), kv("Link", cur.apkUrl, copyBtn(cur.apkUrl))),
+    h("div", { class: "ad-actions" },
+      h("a", { class: "ad-btn ad-btn-line", href: cur.apkUrl, target: "_blank", rel: "noopener noreferrer" }, "Test the download"),
+      h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => copy(APK_PAGE()) }, "Copy download page link"))) : null;
+  const hist = Array.isArray(cur.history) && cur.history.length ? h("div", { class: "ad-card ad-pad" },
+    h("h2", { class: "ad-h2" }, "Earlier versions"),
+    h("div", { class: "ad-list" }, cur.history.map((x) => h("div", { class: "ad-row", style: "cursor:default" },
+      h("div", { class: "ad-who" }, h("b", null, "Version " + (x.version || "?")), h("span", null, x.url)),
+      h("div", { class: "ad-side" }, h("small", null, x.ts ? ago(toDate(x.ts)) : ""),
+        h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: () => { url.value = x.url; ver.value = x.version || ""; window.scrollTo({ top: 0, behavior: "smooth" }); toast("Filled in. Press Save to make it live."); } }, "Use again")))))) : null;
+  box.replaceChildren(live,
+    h("div", { class: "ad-card ad-pad" },
+      h("h2", { class: "ad-h2" }, cur.apkUrl ? "Publish a new version" : "Set the APK download link"),
+      h("p", { class: "ad-muted" }, "Paste the direct download link of the APK (GitHub Releases, Cloudinary, your own server…). A Google Drive share link is converted automatically. The public download page and every Download button on the website use this link; when a new version comes, just replace it here."),
+      h("div", { class: "ad-form ad-grid2" }, field("APK download link", url), field("Version name", ver), field("File size", size), h("div")),
+      field("Release notes", notes, "Shown on the download page."),
+      h("div", { class: "ad-actions" }, save)),
+    hist);
 }
 
 // ------------------------------------------------------------------ promo codes

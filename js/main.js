@@ -19,14 +19,29 @@ var DOWNLOAD_URL = "";   // e.g. "https://your-link-here"
   }
 
   // ---- download buttons ----
-  document.querySelectorAll('[data-dl]').forEach(function (a) {
-    var label = a.querySelector('[data-dl-label]');
-    if (DOWNLOAD_URL) {
-      a.href = DOWNLOAD_URL; a.target = '_blank'; a.rel = 'noopener';
-      a.removeAttribute('aria-disabled'); a.removeAttribute('role');
-      if (label) label.textContent = 'Download for Android';
+  // The APK link is saved in the admin panel (App download) and read from Firestore config/app.
+  // DOWNLOAD_URL above is only a fallback if the live link cannot be loaded.
+  var FS = 'https://firestore.googleapis.com/v1/projects/zishu-chat/databases/(default)/documents/config/app?key=AIzaSyBbvNQh58euLimEMa8oj0PHzFs2Ofh2WFA';
+  function goLive(url, version) {
+    document.querySelectorAll('[data-dl]').forEach(function (a) {
+      var label = a.querySelector('[data-dl-label]');
+      a.href = url; a.rel = 'noopener';
+      a.removeAttribute('target'); a.removeAttribute('aria-disabled'); a.removeAttribute('role');
+      if (label) label.textContent = 'Download for Android' + (version ? ' \u00B7 v' + version : '');
+    });
+    var info = $('dlInfo');
+    if (info && version) info.textContent = 'Free \u00B7 Android 5.0 and up \u00B7 Version ' + version;
+  }
+  if (document.querySelector('[data-dl]')) {
+    if (DOWNLOAD_URL) goLive(DOWNLOAD_URL, '');
+    if (window.fetch) {
+      fetch(FS).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+        var f = d && d.fields; if (!f || !f.apkUrl) return;
+        var u = f.apkUrl.stringValue || '';
+        if (/^https:\/\//.test(u)) goLive(u, f.version ? f.version.stringValue : '');
+      }).catch(function () {});
     }
-  });
+  }
 
   // ---- copy buttons (email etc.) ----
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
