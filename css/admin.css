@@ -266,3 +266,4 @@ textarea{resize:vertical;min-height:84px}
 .ad-promos{display:grid;gap:12px}
 .ad-promo-code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:1.15rem;letter-spacing:.04em}
 .ad-input{width:100%;font:500 1rem var(--body);padding:.8em 1em}
+textarea.ad-input{resize:vertical;min-height:7em;line-height:1.45}
