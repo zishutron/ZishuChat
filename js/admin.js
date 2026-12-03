@@ -299,7 +299,7 @@ const SCREENS = {
   reports: { title: "Reports", icon: "flag", menu: true, pred: () => true, empty: "No reports here." },
   plus: { title: "Plus orders", icon: "plus", menu: true },
   promos: { title: "Promo codes", icon: "tag", menu: true },
-  apk: { title: "App download", icon: "down", menu: true },
+  apk: { title: "App download", icon: "download", menu: true },
   support: { title: "Support chat", icon: "support", menu: true },
   new1: { title: "New users · last 24 hours", pred: (u) => isNew(u, DAY), empty: "Nobody joined in the last 24 hours." },
   new7: { title: "New users · last 7 days", pred: (u) => isNew(u, 7 * DAY), empty: "Nobody joined in the last 7 days." },
