@@ -965,6 +965,9 @@ async function renderApk() {
   const ver = h("input", { class: "ad-input", placeholder: "e.g. 1.4.0", maxlength: "20", value: cur.version || "" });
   const size = h("input", { class: "ad-input", placeholder: "e.g. 24 MB (optional)", maxlength: "20", value: cur.size || "" });
   const notes = h("textarea", { class: "ad-input", rows: "5", maxlength: "1500", placeholder: "What is new in this version (one line per change)" }, cur.notes || "");
+  const force = h("input", { type: "checkbox", id: "apkForce" });
+  force.checked = cur.force === true;
+  const forceRow = h("label", { class: "ad-muted", style: "display:flex;gap:8px;align-items:center;margin:10px 0" }, force, "Force update: users on an older version cannot skip the update notice");
   const save = h("button", { class: "ad-btn ad-btn-brand", type: "button" }, cur.apkUrl ? "Save new version" : "Save download link");
   save.onclick = async () => {
     const link = cleanApkUrl(url.value);
@@ -974,7 +977,7 @@ async function renderApk() {
     try {
       const hist = Array.isArray(cur.history) ? cur.history.slice() : [];
       if (cur.apkUrl && (cur.apkUrl !== link || cur.version !== ver.value.trim())) hist.unshift({ url: cur.apkUrl, version: cur.version || "", ts: cur.updatedAt || Timestamp.now() });
-      const data = { apkUrl: link, version: ver.value.trim(), size: size.value.trim(), notes: notes.value.trim(), updatedAt: Timestamp.now(), by: me.email || me.uid, history: hist.slice(0, 10) };
+      const data = { apkUrl: link, version: ver.value.trim(), size: size.value.trim(), notes: notes.value.trim(), force: force.checked, updatedAt: Timestamp.now(), by: me.email || me.uid, history: hist.slice(0, 10) };
       await setDoc(doc(db, "config", "app"), data);
       apkCfg = data;
       toast("Saved. The website now offers version " + data.version);
@@ -999,7 +1002,9 @@ async function renderApk() {
       h("h2", { class: "ad-h2" }, cur.apkUrl ? "Publish a new version" : "Set the APK download link"),
       h("p", { class: "ad-muted" }, "Paste the direct download link of the APK (GitHub Releases, Cloudinary, your own server…). A Google Drive share link is converted automatically. The public download page and every Download button on the website use this link; when a new version comes, just replace it here."),
       h("div", { class: "ad-form ad-grid2" }, field("APK download link", url), field("Version name", ver), field("File size", size), h("div")),
-      field("Release notes", notes, "Shown on the download page."),
+      field("Release notes", notes, "Shown on the download page and in the in-app update notice."),
+      forceRow,
+      h("p", { class: "ad-muted" }, "Users who open the app on an older version see an update notice with an Update button that downloads this APK. Use the same numbering as the app (for example 1.0.0, 1.1.0)."),
       h("div", { class: "ad-actions" }, save)),
     hist);
 }
