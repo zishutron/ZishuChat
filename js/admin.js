@@ -1030,11 +1030,17 @@ function renderRefund(r) {
     kv("Reason", REFUND_REASONS[r.category] || r.category || "—")),
     h("p", { style: "white-space:pre-wrap;margin:10px 0 0;line-height:1.45" }, r.details || "")));
   const bank = r.method === "bank";
-  parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Send the money to"), h("dl", { style: "margin:0" },
-    kv("Method", bank ? "Bank account" : "UPI"),
-    bank ? kv("Account holder", r.holder || "—", r.holder ? copyBtn(r.holder) : null) : kv("UPI ID", r.upi || "—", r.upi ? copyBtn(r.upi) : null),
-    bank ? kv("Account number", r.acc || "—", r.acc ? copyBtn(r.acc) : null) : null,
-    bank ? kv("IFSC", r.ifsc || "—", r.ifsc ? copyBtn(r.ifsc) : null) : null)));
+  if (r.method === "bank" || r.method === "upi") {
+    // older requests that still carry their own payout details
+    parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Send the money to"), h("dl", { style: "margin:0" },
+      kv("Method", bank ? "Bank account" : "UPI"),
+      bank ? kv("Account holder", r.holder || "—", r.holder ? copyBtn(r.holder) : null) : kv("UPI ID", r.upi || "—", r.upi ? copyBtn(r.upi) : null),
+      bank ? kv("Account number", r.acc || "—", r.acc ? copyBtn(r.acc) : null) : null,
+      bank ? kv("IFSC", r.ifsc || "—", r.ifsc ? copyBtn(r.ifsc) : null) : null)));
+  } else {
+    parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Send the money to"),
+      h("p", { style: "margin:0;line-height:1.45" }, "Refund the same UPI account that made the payment (find it with the UTR above, in your UPI app or bank statement). The user was told refunds go nowhere else.")));
+  }
   parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Contact"), h("dl", { style: "margin:0" },
     kv("Name", r.name),
     kv("Phone", r.phone, r.phone ? copyBtn(r.phone) : null),
@@ -1054,8 +1060,8 @@ const refunding = new Set();
 
 async function approveRefund(r) {
   if (refunding.has(r.id)) return;
-  const dest = r.method === "bank" ? "bank account " + (r.acc || "") + " (" + (r.ifsc || "") + ")" : "UPI " + (r.upi || "");
-  if (!confirm("Approve the refund of " + rupees(r.amount) + " for " + (r.name || r.uid) + "?\n\nSend it to: " + dest + "\n\nZishuChat Plus is removed from the account when you approve. Send the money first or right after, then add the reference on the next step.")) return;
+  const dest = r.method === "bank" ? "bank account " + (r.acc || "") + " (" + (r.ifsc || "") + ")" : r.method === "upi" ? "UPI " + (r.upi || "") : "the UPI account the payment came from";
+  if (!confirm("Approve the refund of " + rupees(r.amount) + " for " + (r.name || r.uid) + "?\n\nSend it back to: " + dest + (r.utr ? "\nPayment UTR: " + r.utr : "") + "\n\nZishuChat Plus is removed from the account when you approve. Send the money first or right after, then add the reference on the next step.")) return;
   const ref = prompt("Your payment reference / UTR for the refund you sent (optional, the user will see it):", "");
   if (ref === null) return;
   const note = prompt("Short note for the user (optional):", "");
