@@ -218,6 +218,7 @@ async function loadAll() {
   }
   await loadReports();
   await loadPlus();
+  await loadRefunds();
   savedAt = Date.now();
   render();
   saveCache();
@@ -271,6 +272,7 @@ const ICONS = {
   search: "M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z",
   logout: "M10 17l1.4-1.4L8.8 13H20v-2H8.8l2.6-2.6L10 7l-5 5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4z",
   plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
+  refund: "M12 5V1L7 6l5 5V7c3.3 0 6 2.7 6 6s-2.7 6-6 6-6-2.7-6-6H4c0 4.4 3.6 8 8 8s8-3.6 8-8-3.6-8-8-8z",
   arrow: "M9 6l6 6-6 6",
   flag: "M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z",
   down: "M12 3v12m0 0l-4-4m4 4l4-4M5 19h14",
@@ -298,6 +300,7 @@ const SCREENS = {
   banned: { title: "Banned users", icon: "banned", menu: true, pred: (u) => statusOf(u.uid) === "banned", empty: "Nobody is banned." },
   reports: { title: "Reports", icon: "flag", menu: true, pred: () => true, empty: "No reports here." },
   plus: { title: "Plus orders", icon: "plus", menu: true },
+  refunds: { title: "Refund requests", icon: "refund", menu: true },
   promos: { title: "Promo codes", icon: "tag", menu: true },
   apk: { title: "App download", icon: "download", menu: true },
   support: { title: "Support chat", icon: "support", menu: true },
@@ -314,7 +317,7 @@ function parseHash() {
   return { screen, uid: m && m[2] ? decodeURIComponent(m[2]) : null };
 }
 const go = (screen) => { location.hash = "#/" + screen; };
-function openUser(uid) { cameFromApp = true; location.hash = "#/" + (current === "reports" || current === "plus" ? "users" : current) + "/" + encodeURIComponent(uid); }
+function openUser(uid) { cameFromApp = true; location.hash = "#/" + (current === "reports" || current === "plus" || current === "refunds" ? "users" : current) + "/" + encodeURIComponent(uid); }
 function openReport(id) { cameFromApp = true; location.hash = "#/reports/" + encodeURIComponent(id); }
 window.addEventListener("hashchange", route);
 $("btnBack").addEventListener("click", () => { if (cameFromApp) history.back(); else go(current); });
@@ -340,6 +343,7 @@ function route() {
   if (screen === "support") { supportView = uid || "home"; closeDetail(); }
   else if (uid && uid.startsWith("g~")) openGroupDetail(uid.slice(2));
   else if (uid && screen === "plus") openPlusDetail(uid);
+  else if (uid && screen === "refunds") openRefundDetail(uid);
   else if (uid && screen === "reports") openReportDetail(uid); else if (uid) openDetail(uid); else closeDetail();
 }
 
@@ -351,7 +355,7 @@ $("scrim").addEventListener("click", closeMenu);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
 
 function counts() {
-  const c = { users: users.size, online: 0, suspended: 0, banned: 0, reports: reports.filter((r) => (r.status || "open") === "open").length, plus: plusOrders.filter((o) => (o.status || "pending") === "pending").length };
+  const c = { users: users.size, online: 0, suspended: 0, banned: 0, reports: reports.filter((r) => (r.status || "open") === "open").length, plus: plusOrders.filter((o) => (o.status || "pending") === "pending").length, refunds: refunds.filter((r) => (r.status || "pending") === "pending").length };
   for (const u of users.values()) {
     if (u.online) c.online++;
     const st = statusOf(u.uid);
@@ -605,9 +609,10 @@ function renderList() {
   if ($("scrList").hidden) return;
   const d = SCREENS[current];
   $("listTitle").textContent = d.title;
-  $("search").hidden = current === "reports" || current === "plus";
+  $("search").hidden = current === "reports" || current === "plus" || current === "refunds";
   if (current === "reports") { renderReports(); return; }
   if (current === "plus") { renderPlus(); return; }
+  if (current === "refunds") { renderRefunds(); return; }
   $("reportChips").hidden = true;
   const rows = sorted();
   $("list").replaceChildren(...rows.slice(0, shown).map((u) => userRow(u)));
@@ -618,7 +623,7 @@ function renderList() {
   updateInfo(rows.length);
 }
 function updateInfo(n) {
-  if (current === "plus") return;
+  if (current === "plus" || current === "refunds") return;
   const parts = [];
   if (!$("scrList").hidden) parts.push((n == null ? sorted().length : n) + (needle ? " found" : " users"));
   if (loadingAccounts > 0) parts.push("loading e-mail / phone details… " + loadingAccounts + " left");
@@ -939,6 +944,171 @@ function renderPlusOrder(o) {
   if (st === "approved") acts.push(h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/u~" + encodeURIComponent(o.uid); } }, "Open member (remove Plus)"));
   parts.push(h("div", { class: "ad-actions" }, acts));
   $("detailBody").replaceChildren(...parts.filter(Boolean));
+}
+
+// ------------------------------------------------------------------ Plus refund requests
+let refunds = [];
+let refundError = "";
+let refundFilter = "pending";
+const REFUND_NAMES = { pending: "Pending", approved: "Approved", rejected: "Declined" };
+const REFUND_REASONS = { not_working: "Plus is not working for the user", accidental: "Paid by mistake", duplicate: "Paid twice", features: "Features not as expected", other: "Other reason" };
+const refundStatus = (r) => r.status || "pending";
+
+async function loadRefunds() {
+  try {
+    const rs = await getDocs(collection(db, "refunds"));
+    refunds = rs.docs.map((d) => ({ id: d.id, ...d.data() }));
+    refunds.sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0));
+    refundError = "";
+  } catch (e) {
+    refunds = [];
+    refundError = /permission/i.test(String(e && (e.code || e.message))) ? "Refund requests are not readable yet. Publish the latest Firestore rules (v26)." : friendlyError(e);
+  }
+}
+
+function renderRefunds() {
+  const chips = $("reportChips");
+  chips.hidden = false;
+  const defs = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Declined"], ["all", "All"]];
+  chips.replaceChildren(...defs.map(([k, label]) => {
+    const n = k === "all" ? refunds.length : refunds.filter((r) => refundStatus(r) === k).length;
+    return h("button", { class: "ad-chip", role: "tab", "aria-selected": String(refundFilter === k), onclick: () => { refundFilter = k; shown = PAGE; renderRefunds(); } }, label + " (" + n + ")");
+  }));
+  const rs = refunds.filter((r) => refundFilter === "all" || refundStatus(r) === refundFilter);
+  $("list").replaceChildren(...rs.map(refundRow).slice(0, shown));
+  $("empty").textContent = refundError || "No refund requests here.";
+  $("empty").hidden = rs.length > 0;
+  $("listSub").textContent = refundError || rs.length + (rs.length === 1 ? " request" : " requests");
+  $("search").hidden = true;
+  $("btnMore").hidden = rs.length <= shown;
+  $("btnMore").textContent = "Show more (" + (rs.length - shown) + " left)";
+}
+
+function refundRow(r) {
+  const st = refundStatus(r);
+  const u = users.get(r.uid) || { uid: r.uid, name: r.name };
+  return h("button", { class: "ad-row", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/refunds/" + encodeURIComponent(r.id); } },
+    avatar(u),
+    h("div", { class: "ad-who" }, h("b", null, r.name || nameOf(u)), h("span", null, rupees(r.amount) + " · " + (REFUND_REASONS[r.category] || r.category || "—"))),
+    h("div", { class: "ad-side" },
+      h("span", { class: "ad-badge " + (st === "pending" ? "suspended" : st === "rejected" ? "banned" : "ok") }, REFUND_NAMES[st] || st),
+      h("small", null, ago(toDate(r.createdAt)))));
+}
+
+function openRefundDetail(id) {
+  $("detail").hidden = false;
+  document.body.style.overflow = "hidden";
+  $("detail").scrollTop = 0;
+  const r = refunds.find((x) => x.id === id);
+  if (!r) { $("detailTitle").textContent = "Refund request"; $("detailBody").replaceChildren(h("p", { class: "ad-muted", style: "padding:20px" }, "This request no longer exists.")); return; }
+  renderRefund(r);
+}
+
+function backToRefunds() { closeDetail(); if (cameFromApp) history.back(); else go("refunds"); setTimeout(() => { menu(); if (current === "refunds") renderRefunds(); }, 0); }
+
+function renderRefund(r) {
+  $("detailTitle").textContent = "Refund request";
+  const st = refundStatus(r);
+  const order = plusOrders.find((o) => o.id === r.orderId);
+  const activated = order && order.handledAt ? toDate(order.handledAt) : null;
+  const filed = toDate(r.createdAt);
+  const hrs = activated && filed ? Math.round((filed.getTime() - activated.getTime()) / 36e5 * 10) / 10 : null;
+  const u = users.get(r.uid);
+  const parts = [];
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("dl", { style: "margin:0" },
+    kv("Status", REFUND_NAMES[st] || st),
+    kv("Refund amount", rupees(r.amount)),
+    kv("Plan", planName(r.months)),
+    kv("UTR of the payment", r.utr || "—", r.utr ? copyBtn(r.utr) : null),
+    kv("Plus activated", activated ? fmt(activated) : "—"),
+    kv("Request sent", filed ? fmt(filed) + (hrs != null ? " (" + hrs + " h after activation)" : "") : "—"),
+    kv("Plus right now", u && activeUntil(u) ? "Active until " + fmt(activeUntil(u)) : "Not active"),
+    r.handledBy ? kv("Decided by", r.handledBy + (r.handledAt ? " · " + ago(toDate(r.handledAt)) : "")) : null,
+    r.refundRef ? kv("Refund reference", r.refundRef) : null,
+    r.adminNote ? kv(st === "rejected" ? "Decline reason" : "Admin note", r.adminNote) : null)));
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Why they want a refund"), h("dl", { style: "margin:0" },
+    kv("Reason", REFUND_REASONS[r.category] || r.category || "—")),
+    h("p", { style: "white-space:pre-wrap;margin:10px 0 0;line-height:1.45" }, r.details || "")));
+  const bank = r.method === "bank";
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Send the money to"), h("dl", { style: "margin:0" },
+    kv("Method", bank ? "Bank account" : "UPI"),
+    bank ? kv("Account holder", r.holder || "—", r.holder ? copyBtn(r.holder) : null) : kv("UPI ID", r.upi || "—", r.upi ? copyBtn(r.upi) : null),
+    bank ? kv("Account number", r.acc || "—", r.acc ? copyBtn(r.acc) : null) : null,
+    bank ? kv("IFSC", r.ifsc || "—", r.ifsc ? copyBtn(r.ifsc) : null) : null)));
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Contact"), h("dl", { style: "margin:0" },
+    kv("Name", r.name),
+    kv("Phone", r.phone, r.phone ? copyBtn(r.phone) : null),
+    kv("Email", r.email, r.email ? copyBtn(r.email) : null))));
+  parts.push(personCard("Account", r.uid, r.name, (users.get(r.uid) || {}).username));
+  if (order) parts.push(h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/plus/" + encodeURIComponent(order.id); } }, "Open the payment (Plus order)"));
+  if (r.screenshot) parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Screenshot from the user"),
+    h("a", { href: r.screenshot, target: "_blank", rel: "noopener noreferrer" }, h("img", { class: "ad-shot", src: r.screenshot, alt: "Screenshot", loading: "lazy", referrerpolicy: "no-referrer", style: "max-height:520px;object-fit:contain" }))));
+  if (st === "pending") parts.push(h("div", { class: "ad-actions" },
+    h("button", { class: "ad-btn ad-btn-brand", type: "button", onclick: () => approveRefund(r) }, "Approve refund & remove Plus"),
+    h("button", { class: "ad-btn ad-btn-danger", type: "button", onclick: () => rejectRefund(r) }, "Decline")));
+  else parts.push(h("p", { class: "ad-muted", style: "padding:4px 2px" }, "This request has been decided. The user has been told in their Support chat."));
+  $("detailBody").replaceChildren(...parts.filter(Boolean));
+}
+
+const refunding = new Set();
+
+async function approveRefund(r) {
+  if (refunding.has(r.id)) return;
+  const dest = r.method === "bank" ? "bank account " + (r.acc || "") + " (" + (r.ifsc || "") + ")" : "UPI " + (r.upi || "");
+  if (!confirm("Approve the refund of " + rupees(r.amount) + " for " + (r.name || r.uid) + "?\n\nSend it to: " + dest + "\n\nZishuChat Plus is removed from the account when you approve. Send the money first or right after, then add the reference on the next step.")) return;
+  const ref = prompt("Your payment reference / UTR for the refund you sent (optional, the user will see it):", "");
+  if (ref === null) return;
+  const note = prompt("Short note for the user (optional):", "");
+  if (note === null) return;
+  refunding.add(r.id);
+  document.querySelectorAll("#detailBody .ad-actions button").forEach((x) => { x.disabled = true; });
+  try {
+    const rref = doc(db, "refunds", r.id), uref = doc(db, "users", r.uid), nref = doc(collection(db, "support_msgs"));
+    await runTransaction(db, async (tx) => {
+      const rs = await tx.get(rref);
+      if (!rs.exists() || (rs.data().status || "pending") !== "pending") throw new Error("ALREADY_HANDLED");
+      const us = await tx.get(uref);
+      const upd = { status: "approved", handledBy: me.email || me.uid, handledAt: serverTimestamp() };
+      if (ref.trim()) upd.refundRef = ref.trim();
+      if (note.trim()) upd.adminNote = note.trim();
+      tx.update(rref, upd);
+      if (us.exists()) tx.update(uref, { plusUntil: deleteField(), plusPlan: deleteField() });
+      tx.set(nref, { text: "Your refund of " + rupees(r.amount) + " for ZishuChat Plus is approved and is being sent to " + dest + "." + (ref.trim() ? " Reference: " + ref.trim() + "." : "") + (note.trim() ? " " + note.trim() : "") + " ZishuChat Plus has been switched off on your account. Thank you for trying ZishuChat.",
+        audience: "some", uids: [r.uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" });
+    });
+    const uu = users.get(r.uid); if (uu) { delete uu.plusUntil; delete uu.plusPlan; }
+    Object.assign(r, { status: "approved", refundRef: ref.trim() || undefined, adminNote: note.trim() || undefined, handledBy: me.email || me.uid, handledAt: new Date() });
+    toast("Refund approved. Plus removed.");
+    refundFilter = "pending";
+    backToRefunds();
+  } catch (e) {
+    if (e && e.message === "ALREADY_HANDLED") { toast("This request was already decided", true); await loadRefunds(); const f = refunds.find((x) => x.id === r.id); if (f) renderRefund(f); }
+    else toast(friendlyError(e), true);
+  } finally { refunding.delete(r.id); }
+}
+
+async function rejectRefund(r) {
+  if (refunding.has(r.id)) return;
+  const why = prompt("Reason for declining (the user will see this):", "Refund is not possible for this payment");
+  if (why === null) return;
+  const reason = why.trim() || "Refund is not possible for this payment";
+  refunding.add(r.id);
+  try {
+    const rref = doc(db, "refunds", r.id), nref = doc(collection(db, "support_msgs"));
+    await runTransaction(db, async (tx) => {
+      const rs = await tx.get(rref);
+      if (!rs.exists() || (rs.data().status || "pending") !== "pending") throw new Error("ALREADY_HANDLED");
+      tx.update(rref, { status: "rejected", adminNote: reason, handledBy: me.email || me.uid, handledAt: serverTimestamp() });
+      tx.set(nref, { text: "We could not approve your refund request for ZishuChat Plus (" + rupees(r.amount) + "). Reason: " + reason + ". Your Plus membership stays active.",
+        audience: "some", uids: [r.uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" });
+    });
+    Object.assign(r, { status: "rejected", adminNote: reason, handledBy: me.email || me.uid, handledAt: new Date() });
+    toast("Refund declined");
+    refundFilter = "pending";
+    backToRefunds();
+  } catch (e) {
+    toast(e && e.message === "ALREADY_HANDLED" ? "This request was already decided" : friendlyError(e), true);
+  } finally { refunding.delete(r.id); }
 }
 
 // ------------------------------------------------------------------ app download (APK link on the public website)
@@ -1445,7 +1615,7 @@ function tabBlockedUsers(u, panel) {
 }
 
 const groupAv = (g, big) => avatar({ name: g.name || "Group", photoUrl: g.photoUrl || "" }, big);
-function openGroup(id) { cameFromApp = true; returnTab = "groups"; location.hash = "#/" + (current === "reports" || current === "plus" ? "users" : current) + "/g~" + encodeURIComponent(id); }
+function openGroup(id) { cameFromApp = true; returnTab = "groups"; location.hash = "#/" + (current === "reports" || current === "plus" || current === "refunds" ? "users" : current) + "/g~" + encodeURIComponent(id); }
 let returnTab = null;
 
 async function tabGroups(u, panel) {
