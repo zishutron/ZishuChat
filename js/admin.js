@@ -793,9 +793,8 @@ async function approveOrder(o) {
 function askReason(opts) {
   return new Promise((resolve) => {
     const prev = document.activeElement;
-    const max = 240;
-    const area = h("textarea", { class: "rs-area", maxlength: String(max), rows: "4", placeholder: opts.placeholder || "Write a short, clear reason", "aria-label": "Reason" });
-    const count = h("span", { class: "rs-count" }, "0/" + max);
+    const area = h("textarea", { class: "rs-area", rows: "4", placeholder: opts.placeholder || "Write a short, clear reason", "aria-label": "Reason" });
+    const count = h("span", { class: "rs-count" }, "0");
     const okBtn = h("button", { class: "ad-btn ad-btn-danger rs-ok", type: "button", disabled: "" }, opts.confirmText || "Confirm");
     const noBtn = h("button", { class: "ad-btn ad-btn-line rs-cancel", type: "button" }, "Cancel");
     const chips = h("div", { class: "rs-chips" }, ...(opts.presets || []).map((t) =>
@@ -815,7 +814,7 @@ function askReason(opts) {
     const wrap = h("div", { class: "rs-overlay" }, box);
     function sync() {
       const n = area.value.trim().length;
-      count.textContent = area.value.length + "/" + max;
+      count.textContent = String(area.value.length);
       okBtn.disabled = n < 3;
     }
     function done(val) {
