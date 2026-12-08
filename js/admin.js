@@ -789,10 +789,67 @@ async function approveOrder(o) {
   } finally { approving.delete(o.id); }
 }
 
+// ------------------------------------------------------------------ reason dialog (replaces the browser's prompt())
+function askReason(opts) {
+  return new Promise((resolve) => {
+    const prev = document.activeElement;
+    const max = 240;
+    const area = h("textarea", { class: "rs-area", maxlength: String(max), rows: "4", placeholder: opts.placeholder || "Write a short, clear reason", "aria-label": "Reason" });
+    const count = h("span", { class: "rs-count" }, "0/" + max);
+    const okBtn = h("button", { class: "ad-btn ad-btn-danger rs-ok", type: "button", disabled: "" }, opts.confirmText || "Confirm");
+    const noBtn = h("button", { class: "ad-btn ad-btn-line rs-cancel", type: "button" }, "Cancel");
+    const chips = h("div", { class: "rs-chips" }, ...(opts.presets || []).map((t) =>
+      h("button", { class: "rs-chip", type: "button", onclick: () => { area.value = t; sync(); area.focus(); } }, t)));
+    const ctx = opts.context ? h("div", { class: "rs-ctx" }, opts.context) : null;
+    const box = h("div", { class: "rs-box", role: "dialog", "aria-modal": "true", "aria-label": opts.title },
+      h("div", { class: "rs-ico", "aria-hidden": "true" }, "!"),
+      h("h2", { class: "rs-title" }, opts.title),
+      h("p", { class: "rs-sub" }, opts.subtitle || ""),
+      ctx,
+      opts.presets && opts.presets.length ? h("div", { class: "rs-label" }, "Quick reasons") : null,
+      opts.presets && opts.presets.length ? chips : null,
+      h("div", { class: "rs-label" }, "Reason", count),
+      area,
+      h("div", { class: "rs-note" }, "The user sees this message in their Support chat in the app."),
+      h("div", { class: "rs-actions" }, noBtn, okBtn));
+    const wrap = h("div", { class: "rs-overlay" }, box);
+    function sync() {
+      const n = area.value.trim().length;
+      count.textContent = area.value.length + "/" + max;
+      okBtn.disabled = n < 3;
+    }
+    function done(val) {
+      document.removeEventListener("keydown", onKey, true);
+      wrap.classList.add("rs-out");
+      setTimeout(() => { wrap.remove(); document.body.classList.remove("rs-lock"); if (prev && prev.focus) prev.focus(); }, 160);
+      resolve(val);
+    }
+    function onKey(e) {
+      if (e.key === "Escape") { e.preventDefault(); done(null); }
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !okBtn.disabled) { e.preventDefault(); done(area.value.trim()); }
+    }
+    area.addEventListener("input", sync);
+    noBtn.addEventListener("click", () => done(null));
+    okBtn.addEventListener("click", () => { if (!okBtn.disabled) done(area.value.trim()); });
+    wrap.addEventListener("mousedown", (e) => { if (e.target === wrap) done(null); });
+    document.addEventListener("keydown", onKey, true);
+    document.body.classList.add("rs-lock");
+    document.body.appendChild(wrap);
+    requestAnimationFrame(() => { wrap.classList.add("rs-in"); area.focus(); });
+  });
+}
+
 async function rejectOrder(o) {
   if (approving.has(o.id)) return;
-  const why = prompt("Reason for rejecting (the user will see this):", "Payment not received / details do not match");
+  const why = await askReason({
+    title: "Reject this payment?",
+    subtitle: "Tell the user why, so they can fix it and submit again.",
+    context: planName(o.months) + " \u00B7 " + rupees(o.amount) + (o.utr ? " \u00B7 UTR " + o.utr : ""),
+    presets: ["Payment not received", "UTR or amount does not match", "Screenshot is unclear", "Duplicate request"],
+    confirmText: "Reject payment"
+  });
   if (why === null) return;
+  if (approving.has(o.id)) return;
   approving.add(o.id);
   const reason = why.trim() || "Payment could not be verified";
   try {
@@ -1095,8 +1152,15 @@ async function approveRefund(r) {
 
 async function rejectRefund(r) {
   if (refunding.has(r.id)) return;
-  const why = prompt("Reason for declining (the user will see this):", "Refund is not possible for this payment");
+  const why = await askReason({
+    title: "Decline this refund?",
+    subtitle: "The user keeps ZishuChat Plus and gets this reason in their Support chat.",
+    context: rupees(r.amount) + " \u00B7 " + (r.name || r.uid) + (r.utr ? " \u00B7 UTR " + r.utr : ""),
+    presets: ["Refund is not possible for this payment", "Details do not match our records", "Already refunded", "Duplicate request"],
+    confirmText: "Decline refund"
+  });
   if (why === null) return;
+  if (refunding.has(r.id)) return;
   const reason = why.trim() || "Refund is not possible for this payment";
   refunding.add(r.id);
   try {
