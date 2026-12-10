@@ -11,16 +11,16 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // ---- the admin panel's own Firestore usage (estimate, counted here; shown on the Limits page)
-const dayKey = () => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
+const selfDayKey = () => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
 const SELF = (() => {
   let o = null;
   try { o = JSON.parse(localStorage.getItem("zishu_admin_usage") || "null"); } catch (e) { o = null; }
-  if (!o || o.day !== dayKey()) o = { day: dayKey(), r: 0, w: 0, days: (o && o.days) || {} };
+  if (!o || o.day !== selfDayKey()) o = { day: selfDayKey(), r: 0, w: 0, days: (o && o.days) || {} };
   return o;
 })();
 let selfDirty = false;
 function selfCount(r, w) {
-  if (SELF.day !== dayKey()) { SELF.day = dayKey(); SELF.r = 0; SELF.w = 0; }
+  if (SELF.day !== selfDayKey()) { SELF.day = selfDayKey(); SELF.r = 0; SELF.w = 0; }
   SELF.r += r; SELF.w += w; selfDirty = true;
   SELF.days[SELF.day] = { r: SELF.r, w: SELF.w };
   const ks = Object.keys(SELF.days).sort(); while (ks.length > 14) delete SELF.days[ks.shift()];
