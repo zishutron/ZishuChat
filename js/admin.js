@@ -6,9 +6,37 @@ import {
   signInWithEmailAndPassword, signOut
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
-  getFirestore, collection, collectionGroup, doc, getDoc, getDocs, query, where,
-  setDoc, updateDoc, deleteDoc, serverTimestamp, Timestamp, writeBatch, deleteField, runTransaction, increment
+  getFirestore, collection, collectionGroup, doc, getDoc as _getDoc, getDocs as _getDocs, query, where,
+  setDoc as _setDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, serverTimestamp, Timestamp, writeBatch as _writeBatch, deleteField, runTransaction, increment
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// ---- the admin panel's own Firestore usage (estimate, counted here; shown on the Limits page)
+const dayKey = () => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
+const SELF = (() => {
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem("zishu_admin_usage") || "null"); } catch (e) { o = null; }
+  if (!o || o.day !== dayKey()) o = { day: dayKey(), r: 0, w: 0, days: (o && o.days) || {} };
+  return o;
+})();
+let selfDirty = false;
+function selfCount(r, w) {
+  if (SELF.day !== dayKey()) { SELF.day = dayKey(); SELF.r = 0; SELF.w = 0; }
+  SELF.r += r; SELF.w += w; selfDirty = true;
+  SELF.days[SELF.day] = { r: SELF.r, w: SELF.w };
+  const ks = Object.keys(SELF.days).sort(); while (ks.length > 14) delete SELF.days[ks.shift()];
+  try { localStorage.setItem("zishu_admin_usage", JSON.stringify(SELF)); } catch (e) { /* ignore */ }
+}
+const getDocs = async (q) => { const sn = await _getDocs(q); selfCount(Math.max(1, sn.size), 0); return sn; };
+const getDoc = async (r) => { const sn = await _getDoc(r); selfCount(1, 0); return sn; };
+const setDoc = (r, d, o) => { selfCount(0, 1); return _setDoc(r, d, o); };
+const updateDoc = (r, d) => { selfCount(0, 1); return _updateDoc(r, d); };
+const deleteDoc = (r) => { selfCount(0, 1); return _deleteDoc(r); };
+const writeBatch = (d) => {
+  const b = _writeBatch(d); let n = 0;
+  const w = { set: (...a) => { n++; b.set(...a); return w; }, update: (...a) => { n++; b.update(...a); return w; }, delete: (...a) => { n++; b.delete(...a); return w; },
+    commit: () => { selfCount(0, n); return b.commit(); } };
+  return w;
+};
 
 // Same Firebase project as the Android app (values from AppConfig.java).
 const CONFIG = {
@@ -274,6 +302,7 @@ const ICONS = {
   logout: "M10 17l1.4-1.4L8.8 13H20v-2H8.8l2.6-2.6L10 7l-5 5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4z",
   plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
   refund: "M12 5V1L7 6l5 5V7c3.3 0 6 2.7 6 6s-2.7 6-6 6-6-2.7-6-6H4c0 4.4 3.6 8 8 8s8-3.6 8-8-3.6-8-8-8z",
+  limits: "M12 4a9 9 0 0 0-9 9h2a7 7 0 0 1 14 0h2a9 9 0 0 0-9-9zm1 9.3V8h-2v6.7l-3.4 3.4 1.4 1.4z",
   feedback: "M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-7 12h-2v-2h2zm0-4h-2V6h2z",
   arrow: "M9 6l6 6-6 6",
   flag: "M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z",
@@ -304,6 +333,7 @@ const SCREENS = {
   plus: { title: "Plus orders", icon: "plus", menu: true },
   refunds: { title: "Refund requests", icon: "refund", menu: true },
   feedback: { title: "Feedback", icon: "feedback", menu: true },
+  limits: { title: "Limits", icon: "limits", menu: true },
   promos: { title: "Promo codes", icon: "tag", menu: true },
   apk: { title: "App download", icon: "download", menu: true },
   support: { title: "Support chat", icon: "support", menu: true },
@@ -337,9 +367,10 @@ function route() {
   }
   closeMenu();
   $("scrDash").hidden = screen !== "dashboard";
-  $("scrList").hidden = screen === "dashboard" || screen === "support" || screen === "promos" || screen === "apk";
+  $("scrList").hidden = screen === "dashboard" || screen === "support" || screen === "promos" || screen === "apk" || screen === "limits";
   $("scrPromo").hidden = screen !== "promos";
   $("scrApk").hidden = screen !== "apk";
+  $("scrLimits").hidden = screen !== "limits";
   $("scrSupport").hidden = screen !== "support";
   if (screen === "support") supportView = uid || "home";
   render();
@@ -377,6 +408,125 @@ function menu() {
   $("navItems").replaceChildren(...items);
   $("btnCsv").replaceChildren(icon("download"), h("span", null, "Export all users (CSV)"));
   $("btnSignOut").replaceChildren(icon("logout"), h("span", null, "Sign out"));
+}
+
+// ------------------------------------------------------------------ limits (estimated Firestore usage)
+// Free (Spark) plan daily quotas. The numbers shown are counted by the apps themselves, so they are estimates:
+// Firebase does not give the real project total to apps. The exact total is in Firebase Console > Firestore > Usage.
+const QUOTA = { r: 50000, w: 20000 };
+let limUsage = null, limCfg = { saver: false, userReads: 0, userWrites: 0, restricted: [] }, limErr = "", limLoading = false;
+const nf = (n) => Number(n || 0).toLocaleString();
+const dayNum = (d) => d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+function bar(used, cap, label) {
+  const pct = cap > 0 ? Math.min(100, Math.round(used * 100 / cap)) : 0;
+  const cls = pct >= 90 ? "bad" : pct >= 70 ? "warn" : "ok";
+  return h("div", { class: "lm-bar", title: label || "" }, h("i", { class: cls, style: "width:" + pct + "%" }));
+}
+async function loadLimits() {
+  if (limLoading) return;
+  limLoading = true;
+  try {
+    const [u, c] = await Promise.all([getDocs(collection(db, "usage")), getDoc(doc(db, "config", "limits"))]);
+    limUsage = u.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (c.exists()) { const x = c.data(); limCfg = { saver: x.saver === true, userReads: Number(x.userReads) || 0, userWrites: Number(x.userWrites) || 0, restricted: Array.isArray(x.restricted) ? x.restricted : [] }; }
+    limErr = "";
+  } catch (e) {
+    limErr = /permission/i.test(String(e && (e.code || e.message))) ? "Not allowed yet. Publish the latest Firestore rules (v31)." : friendlyError(e);
+  }
+  limLoading = false;
+  renderLimits(true);
+}
+async function saveLimits(patch) {
+  limCfg = { ...limCfg, ...patch };
+  try { await setDoc(doc(db, "config", "limits"), { ...limCfg, updatedAt: serverTimestamp(), by: me.email || me.uid }); toast("Limits saved. Apps pick this up within moments."); }
+  catch (e) { toast(friendlyError(e), true); }
+  renderLimits(true);
+}
+function renderLimits(loaded) {
+  const box = $("limitsBody");
+  if (!loaded && limUsage === null) { box.replaceChildren(h("p", { class: "ad-muted", style: "padding:20px" }, "Loading…")); loadLimits(); return; }
+  if (limErr) { box.replaceChildren(h("p", { class: "ad-muted", style: "padding:20px;color:var(--danger)" }, limErr), h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { limUsage = null; renderLimits(); } }, "Try again")); return; }
+  const today = dayNum(new Date());
+  const rows = (limUsage || []).filter((x) => !String(x.id).startsWith("admin_"));
+  const todayOf = (x) => (Number(x.day) === today ? { r: Number(x.reads) || 0, w: Number(x.writes) || 0 } : { r: 0, w: 0 });
+  const dayVal = (x, d) => { const v = x.days && x.days[d]; return v ? { r: Number(v.r) || 0, w: Number(v.w) || 0 } : { r: 0, w: 0 }; };
+  let tr = 0, tw = 0; rows.forEach((x) => { const t = todayOf(x); tr += t.r; tw += t.w; });
+  const adminTodayDay = String(today);
+  const self = SELF.day === today ? { r: SELF.r, w: SELF.w } : { r: 0, w: 0 };
+  const fromAdminDocs = (limUsage || []).filter((x) => String(x.id).startsWith("admin_") && Number(x.day) === today);
+  let ar = self.r, aw = self.w;
+  fromAdminDocs.forEach((x) => { if (x.id !== "admin_" + (me && me.uid)) { ar += Number(x.reads) || 0; aw += Number(x.writes) || 0; } });
+  const allR = tr + ar, allW = tw + aw;
+
+  const stat = (label, used, cap) => h("div", { class: "ad-card ad-pad lm-stat" },
+    h("span", { class: "ad-label" }, label),
+    h("div", { class: "lm-big" }, nf(used), h("small", null, " / " + nf(cap))),
+    bar(used, cap, ""),
+    h("small", { class: "ad-muted" }, nf(Math.max(0, cap - used)) + " left today (" + Math.round(used * 100 / cap) + "% used)"));
+
+  const sumCard = h("div", { class: "lm-grid" },
+    stat("Reads today (apps + admin)", allR, QUOTA.r), stat("Writes today (apps + admin)", allW, QUOTA.w));
+  const split = h("div", { class: "ad-card ad-pad" },
+    h("h2", { class: "ad-h2" }, "Where it comes from"),
+    h("dl", { style: "margin:0" },
+      kv("All app users", nf(tr) + " reads · " + nf(tw) + " writes"),
+      kv("This admin panel", nf(ar) + " reads · " + nf(aw) + " writes"),
+      kv("Users reporting today", String(rows.filter((x) => Number(x.day) === today).length) + " of " + rows.length)),
+    h("p", { class: "ad-note", style: "margin:10px 0 0" }, "These are estimates counted by the app and this panel (apps report every ~10 minutes). Firebase does not tell apps the real total. For the exact number open Firebase Console → Firestore → Usage. The daily quota resets at about 1:30 pm India time (midnight Pacific)."));
+
+  // 7-day totals
+  const days = []; for (let i = 6; i >= 0; i--) { const d = new Date(Date.now() - i * 86400000); days.push(dayNum(d)); }
+  const dTot = days.map((d) => rows.reduce((a, x) => { const v = dayVal(x, d); return { r: a.r + v.r, w: a.w + v.w }; }, { r: 0, w: 0 }));
+  const maxR = Math.max(1, ...dTot.map((t) => t.r));
+  const hist = h("div", { class: "ad-card ad-pad" },
+    h("h2", { class: "ad-h2" }, "Last 7 days (all app users)"),
+    h("div", { class: "lm-days" }, days.map((d, i) => h("div", { class: "lm-day", title: nf(dTot[i].r) + " reads, " + nf(dTot[i].w) + " writes" },
+      h("i", { style: "height:" + Math.max(3, Math.round(dTot[i].r * 100 / maxR)) + "%" }),
+      h("small", null, String(d).slice(6)), h("small", { class: "ad-muted" }, nf(dTot[i].r))))));
+
+  // controls
+  const saver = h("input", { type: "checkbox" }); saver.checked = limCfg.saver === true;
+  const cr = h("input", { class: "ad-input", type: "number", min: "0", step: "100", placeholder: "0 = no cap", value: limCfg.userReads || "" });
+  const cw = h("input", { class: "ad-input", type: "number", min: "0", step: "50", placeholder: "0 = no cap", value: limCfg.userWrites || "" });
+  const ctl = h("div", { class: "ad-card ad-pad" },
+    h("h2", { class: "ad-h2" }, "Control"),
+    h("label", { style: "display:flex;gap:10px;align-items:flex-start;margin:6px 0 14px" }, saver,
+      h("span", null, h("b", null, "Data saver for everyone"), h("br"), h("small", { class: "ad-muted" }, "Apps send fewer background updates (typing, online status, refresh). Messages, calls and payments always work."))),
+    h("div", { class: "lm-grid" },
+      h("div", null, h("span", { class: "ad-label" }, "Daily reads per user"), cr),
+      h("div", null, h("span", { class: "ad-label" }, "Daily writes per user"), cw)),
+    h("small", { class: "ad-muted" }, "When a user passes a cap, only their app switches to data saver for the rest of the day. They are never blocked from messaging."),
+    h("div", { class: "ad-actions" }, h("button", { class: "ad-btn ad-btn-brand", type: "button", onclick: () => saveLimits({ saver: saver.checked, userReads: Math.max(0, parseInt(cr.value, 10) || 0), userWrites: Math.max(0, parseInt(cw.value, 10) || 0) }) }, "Save limits"),
+      h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => { limUsage = null; renderLimits(); } }, "Refresh (reads " + rows.length + ")")));
+
+  // per-user table
+  const list = rows.map((x) => ({ x, t: todayOf(x), restricted: limCfg.restricted.includes(x.uid || x.id) }))
+    .sort((a, b) => (b.t.r + b.t.w * 3) - (a.t.r + a.t.w * 3));
+  const topR = Math.max(1, ...list.map((o) => o.t.r));
+  const capR = limCfg.userReads || topR, capW = limCfg.userWrites || Math.max(1, ...list.map((o) => o.t.w));
+  const urow = (o) => {
+    const uid = o.x.uid || o.x.id;
+    const u = users.get(uid);
+    const name = u ? nameOf(u) : (o.x.name || uid);
+    const left = limCfg.userReads ? Math.max(0, limCfg.userReads - o.t.r) : null;
+    const leftW = limCfg.userWrites ? Math.max(0, limCfg.userWrites - o.t.w) : null;
+    const wk = days.reduce((a, d) => { const v = dayVal(o.x, d); return { r: a.r + v.r, w: a.w + v.w }; }, { r: 0, w: 0 });
+    const flag = o.restricted ? h("span", { class: "ad-badge banned" }, "Restricted") : (o.x.limited && Number(o.x.day) === today ? h("span", { class: "ad-badge suspended" }, "Saver on") : h("span", { class: "ad-badge ok" }, "Normal"));
+    const btn = h("button", { class: "ad-btn ad-btn-line ad-sm", type: "button", onclick: (e) => { e.stopPropagation(); const set = new Set(limCfg.restricted); if (o.restricted) set.delete(uid); else set.add(uid); saveLimits({ restricted: [...set] }); } }, o.restricted ? "Remove restriction" : "Restrict");
+    return h("div", { class: "ad-row lm-row", style: "cursor:default" },
+      u ? avatar(u) : h("div", { class: "ad-av" }, (name || "?").slice(0, 1).toUpperCase()),
+      h("div", { class: "ad-who", style: "min-width:0" }, h("b", null, name), h("span", null, "@" + ((u && u.username) || o.x.username || "") + " · 7 days: " + nf(wk.r) + " reads, " + nf(wk.w) + " writes"),
+        h("div", { class: "lm-two" },
+          h("div", null, h("small", null, "Reads " + nf(o.t.r) + (left !== null ? " · " + nf(left) + " left" : "")), bar(o.t.r, capR)),
+          h("div", null, h("small", null, "Writes " + nf(o.t.w) + (leftW !== null ? " · " + nf(leftW) + " left" : "")), bar(o.t.w, capW)))),
+      h("div", { class: "ad-side" }, flag, h("small", null, o.x.updatedAt ? ago(toDate(o.x.updatedAt)) : ""), btn));
+  };
+  const table = h("div", { class: "ad-card ad-pad" },
+    h("h2", { class: "ad-h2" }, "Users (" + list.length + ")"),
+    list.length ? h("div", { class: "ad-list" }, list.slice(0, 200).map(urow)) : h("p", { class: "ad-muted" }, "No usage reported yet. Users appear here after they open the updated app."));
+  box.replaceChildren(sumCard, split, hist, ctl, table);
+  // upload this panel's own total so it can be seen from other devices
+  if (selfDirty && me) { selfDirty = false; _setDoc(doc(db, "usage", "admin_" + me.uid), { uid: me.uid, name: "Admin panel", username: "admin", day: today, reads: SELF.r, writes: SELF.w, limited: false, updatedAt: serverTimestamp(), days: SELF.days }, { merge: true }).catch(() => {}); }
 }
 
 // ------------------------------------------------------------------ dashboard
@@ -637,10 +787,12 @@ function updateInfo(n) {
 }
 function render() {
   menu();
+  { const ps = $("plusSwitch"); if (ps) ps.hidden = current !== "plus"; }
   if (current === "dashboard") { stats(); rangeChips(); newest(); charts(); }
   else if (current === "support") renderSupport();
   else if (current === "promos") renderPromos();
   else if (current === "apk") renderApk();
+  else if (current === "limits") renderLimits();
   else renderList();
 }
 
@@ -678,7 +830,9 @@ const rupees = (n) => "\u20B9" + Number(n || 0).toLocaleString("en-IN");
 const planName = (m) => (Number(m) === 1 ? "1 month" : Number(m) + " months");
 const activeUntil = (u) => { const d = toDate(u && u.plusUntil); return d && d.getTime() > Date.now() ? d : null; };
 
+let plusEnabled = true;
 async function loadPlus() {
+  try { const c = await getDoc(doc(db, "config", "plus")); plusEnabled = !c.exists() || c.data().enabled !== false; } catch (e) { /* keep default */ }
   try {
     const rs = await getDocs(collection(db, "plus_orders"));
     plusOrders = rs.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -692,7 +846,26 @@ async function loadPlus() {
 const dupOf = (o) => plusOrders.filter((x) => x.id !== o.id && x.utr && o.utr && String(x.utr).toUpperCase() === String(o.utr).toUpperCase());
 const activeMembers = () => [...users.values()].filter(activeUntil).sort((a, b) => activeUntil(a) - activeUntil(b));
 
+function renderPlusSwitch() {
+  const box = $("plusSwitch");
+  const on = plusEnabled;
+  const btn = h("button", { class: "ad-btn " + (on ? "ad-btn-line" : "ad-btn-brand"), type: "button" }, on ? "Turn subscriptions OFF" : "Turn subscriptions ON");
+  btn.onclick = async () => {
+    const reason = on ? "Users will see \u201CSubscription is not available yet\u201D instead of the plan chooser, and new payments are blocked until you turn it on again." : "Users can choose a plan and pay again.";
+    if (!window.confirm((on ? "Turn Plus subscriptions OFF?\n\n" : "Turn Plus subscriptions ON?\n\n") + reason)) return;
+    btn.disabled = true;
+    try { await setDoc(doc(db, "config", "plus"), { enabled: !on, updatedAt: serverTimestamp(), by: me.email || me.uid }, { merge: true }); plusEnabled = !on; toast(plusEnabled ? "Subscriptions are ON" : "Subscriptions are OFF"); }
+    catch (e) { toast(friendlyError(e), true); }
+    renderPlusSwitch();
+  };
+  box.replaceChildren(h("div", { class: "ad-card ad-pad ad-switchcard" },
+    h("div", null, h("b", null, "Subscription feature: " + (on ? "ON" : "OFF")),
+      h("p", { class: "ad-muted", style: "margin:4px 0 0" }, on ? "Users can buy ZishuChat Plus. Turn this OFF if you will be away and cannot approve payments." : "Users see a \u201CSubscription is not available yet\u201D screen and cannot pay.")),
+    btn));
+}
+
 function renderPlus() {
+  renderPlusSwitch();
   const chips = $("reportChips");
   chips.hidden = false;
   const members = activeMembers();
@@ -1779,6 +1952,7 @@ function tabOverview(u, panel) {
     kv("Joined", fmt(toDate(u.createdAt))),
     kv("Last seen", u.hideLastSeen ? "Hidden by the user" : (u.online ? "Online now" : fmt(toDate(u.lastSeen)))),
     kv("Last app start", fmt(toDate(a.lastLogin))),
+    kv("Location (approx.)", [a.locCity, a.locRegion, a.locCountry].filter(Boolean).join(", "), a.locAt ? h("small", { class: "ad-muted" }, "from network address, " + ago(toDate(a.locAt))) : null),
     kv("Phone model", a.device), kv("Android", a.android), kv("App version", a.appVersion), kv("App language", a.language),
     kv("Photo", u.photoUrl ? h("a", { href: u.photoUrl, target: "_blank", rel: "noopener noreferrer" }, "Open photo") : ""));
   panel.replaceChildren(dl);
