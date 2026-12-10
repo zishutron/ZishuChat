@@ -295,3 +295,30 @@ body.rs-lock{overflow:hidden}
   .rs-box{max-width:none;border-radius:24px 24px 0 0;max-height:92vh;padding-bottom:calc(22px + env(safe-area-inset-bottom,0px));transform:translateY(40px)}
 }
 @media (prefers-reduced-motion:reduce){.rs-overlay,.rs-box{transition:none}}
+
+/* feedback */
+.fb-stars{color:#F5B301;letter-spacing:.06em;font-size:.95em;white-space:nowrap}
+.fb-stars i{font-style:normal;color:var(--line)}
+.fb-sep{width:1px;align-self:stretch;background:var(--line);margin:0 4px;flex:none}
+.fb-stats{display:grid;grid-template-columns:auto 1fr;gap:18px 26px;align-items:center;margin-bottom:12px}
+.fb-big{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:96px}
+.fb-big b{font:800 2.7rem/1 var(--display,var(--body));letter-spacing:-.02em}
+.fb-big small{color:var(--muted);font-size:.78rem}
+.fb-bars{display:flex;flex-direction:column;gap:6px}
+.fb-bar{display:grid;grid-template-columns:30px 1fr 28px;gap:8px;align-items:center;font-size:.78rem;color:var(--muted)}
+.fb-bar em{font-style:normal;text-align:right}
+.fb-track{height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden}
+.fb-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#F5B301,#F59E0B);min-width:0;transition:width .4s ease}
+.fb-mini{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;border-top:1px solid var(--line);padding-top:14px}
+.fb-mini div{display:flex;flex-direction:column;align-items:center;gap:2px}
+.fb-mini b{font-size:1.25rem}
+.fb-mini span{font-size:.76rem;color:var(--muted)}
+.fb-line{display:block}
+.fb-prev{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.fb-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+.fb-rate{display:flex;align-items:center;gap:10px}
+.fb-rate .fb-stars{font-size:1.35rem}
+.fb-topic{display:inline-block;font:700 .75rem var(--body);letter-spacing:.05em;text-transform:uppercase;color:var(--brand-deep);background:var(--brand-soft);padding:.35em .8em;border-radius:999px;margin-bottom:12px}
+.fb-msg{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font-size:1.02rem;margin:0}
+.rs-ico.rs-brand{color:var(--brand-deep);background:var(--brand-soft)}
+@media (max-width:520px){.fb-stats{grid-template-columns:1fr;justify-items:stretch}.fb-big{flex-direction:row;justify-content:center;gap:12px}}
