@@ -168,7 +168,7 @@ function copy(text) {
 }
 
 // ---- local cache: show the last known data instantly, refresh in the background
-const CACHE_KEY = "zc_admin_cache_v1";
+const CACHE_KEY = "zc_admin_cache_v2";
 const packVal = (v) => (v && typeof v.toDate === "function") ? { __t: v.toDate().getTime() } : (v instanceof Date ? { __t: v.getTime() } : v);
 const packObj = (o) => { const r = {}; for (const k in o) if (k !== "account" && k !== "uid") r[k] = packVal(o[k]); return r; };
 const reviveObj = (o) => { const r = {}; for (const k in o) { const v = o[k]; r[k] = (v && typeof v === "object" && typeof v.__t === "number") ? new Date(v.__t) : v; } return r; };
@@ -1895,8 +1895,9 @@ async function openDetail(uid) {
   if (!u) { // a deleted account that is still somebody's contact: show what is known
     u = { uid, name: "Deleted account", deleted: true };
   }
-  if (!u.account && !u.deleted) {
-    try { const s = await getDoc(doc(db, "users", uid, "private", "account")); u.account = s.exists() ? s.data() : {}; } catch (e) { u.account = {}; }
+  if (!u.deleted) { // always re-read: the list keeps a cached copy that can be days old (location, last app start)
+    try { const s = await getDoc(doc(db, "users", uid, "private", "account")); u.account = s.exists() ? s.data() : {}; }
+    catch (e) { if (!u.account) u.account = {}; }
   }
   drawDetail(u);
 }
