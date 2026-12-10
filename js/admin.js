@@ -858,9 +858,11 @@ function renderPlusSwitch() {
     catch (e) { toast(friendlyError(e), true); }
     renderPlusSwitch();
   };
-  box.replaceChildren(h("div", { class: "ad-card ad-pad ad-switchcard" },
-    h("div", null, h("b", null, "Subscription feature: " + (on ? "ON" : "OFF")),
-      h("p", { class: "ad-muted", style: "margin:4px 0 0" }, on ? "Users can buy ZishuChat Plus. Turn this OFF if you will be away and cannot approve payments." : "Users see a \u201CSubscription is not available yet\u201D screen and cannot pay.")),
+  btn.className = "ad-btn ad-btn-line ad-sm";
+  btn.textContent = on ? "Turn OFF" : "Turn ON";
+  box.replaceChildren(h("div", { class: "ad-banner " + (on ? "on" : "off") },
+    h("i", { class: "ad-dot" }),
+    h("span", { class: "ad-banner-t" }, h("b", null, "Subscriptions " + (on ? "ON" : "OFF")), on ? " \u00B7 users can buy Plus" : " \u00B7 users see \u201Cnot available yet\u201D"),
     btn));
 }
 
