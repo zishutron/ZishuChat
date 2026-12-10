@@ -219,6 +219,7 @@ async function loadAll() {
   await loadReports();
   await loadPlus();
   await loadRefunds();
+  await loadFeedback();
   savedAt = Date.now();
   render();
   saveCache();
@@ -273,6 +274,7 @@ const ICONS = {
   logout: "M10 17l1.4-1.4L8.8 13H20v-2H8.8l2.6-2.6L10 7l-5 5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4z",
   plus: "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z",
   refund: "M12 5V1L7 6l5 5V7c3.3 0 6 2.7 6 6s-2.7 6-6 6-6-2.7-6-6H4c0 4.4 3.6 8 8 8s8-3.6 8-8-3.6-8-8-8z",
+  feedback: "M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-7 12h-2v-2h2zm0-4h-2V6h2z",
   arrow: "M9 6l6 6-6 6",
   flag: "M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z",
   down: "M12 3v12m0 0l-4-4m4 4l4-4M5 19h14",
@@ -301,6 +303,7 @@ const SCREENS = {
   reports: { title: "Reports", icon: "flag", menu: true, pred: () => true, empty: "No reports here." },
   plus: { title: "Plus orders", icon: "plus", menu: true },
   refunds: { title: "Refund requests", icon: "refund", menu: true },
+  feedback: { title: "Feedback", icon: "feedback", menu: true },
   promos: { title: "Promo codes", icon: "tag", menu: true },
   apk: { title: "App download", icon: "download", menu: true },
   support: { title: "Support chat", icon: "support", menu: true },
@@ -317,7 +320,7 @@ function parseHash() {
   return { screen, uid: m && m[2] ? decodeURIComponent(m[2]) : null };
 }
 const go = (screen) => { location.hash = "#/" + screen; };
-function openUser(uid) { cameFromApp = true; location.hash = "#/" + (current === "reports" || current === "plus" || current === "refunds" ? "users" : current) + "/" + encodeURIComponent(uid); }
+function openUser(uid) { cameFromApp = true; location.hash = "#/" + (current === "reports" || current === "plus" || current === "refunds" || current === "feedback" ? "users" : current) + "/" + encodeURIComponent(uid); }
 function openReport(id) { cameFromApp = true; location.hash = "#/reports/" + encodeURIComponent(id); }
 window.addEventListener("hashchange", route);
 $("btnBack").addEventListener("click", () => { if (cameFromApp) history.back(); else go(current); });
@@ -344,6 +347,7 @@ function route() {
   else if (uid && uid.startsWith("g~")) openGroupDetail(uid.slice(2));
   else if (uid && screen === "plus") openPlusDetail(uid);
   else if (uid && screen === "refunds") openRefundDetail(uid);
+  else if (uid && screen === "feedback") openFeedbackDetail(uid);
   else if (uid && screen === "reports") openReportDetail(uid); else if (uid) openDetail(uid); else closeDetail();
 }
 
@@ -355,7 +359,7 @@ $("scrim").addEventListener("click", closeMenu);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
 
 function counts() {
-  const c = { users: users.size, online: 0, suspended: 0, banned: 0, reports: reports.filter((r) => (r.status || "open") === "open").length, plus: plusOrders.filter((o) => (o.status || "pending") === "pending").length, refunds: refunds.filter((r) => (r.status || "pending") === "pending").length };
+  const c = { users: users.size, online: 0, suspended: 0, banned: 0, reports: reports.filter((r) => (r.status || "open") === "open").length, plus: plusOrders.filter((o) => (o.status || "pending") === "pending").length, refunds: refunds.filter((r) => (r.status || "pending") === "pending").length, feedback: feedbackList.filter((f) => feedbackStatus(f) === "new").length };
   for (const u of users.values()) {
     if (u.online) c.online++;
     const st = statusOf(u.uid);
@@ -609,8 +613,9 @@ function renderList() {
   if ($("scrList").hidden) return;
   const d = SCREENS[current];
   $("listTitle").textContent = d.title;
-  $("search").hidden = current === "reports" || current === "plus" || current === "refunds";
+  $("search").hidden = current === "reports" || current === "plus" || current === "refunds" || current === "feedback";
   if (current === "reports") { renderReports(); return; }
+  if (current === "feedback") { renderFeedback(); return; }
   if (current === "plus") { renderPlus(); return; }
   if (current === "refunds") { renderRefunds(); return; }
   $("reportChips").hidden = true;
@@ -623,7 +628,7 @@ function renderList() {
   updateInfo(rows.length);
 }
 function updateInfo(n) {
-  if (current === "plus" || current === "refunds") return;
+  if (current === "plus" || current === "refunds" || current === "feedback") return;
   const parts = [];
   if (!$("scrList").hidden) parts.push((n == null ? sorted().length : n) + (needle ? " found" : " users"));
   if (loadingAccounts > 0) parts.push("loading e-mail / phone details… " + loadingAccounts + " left");
@@ -793,23 +798,23 @@ async function approveOrder(o) {
 function askReason(opts) {
   return new Promise((resolve) => {
     const prev = document.activeElement;
-    const area = h("textarea", { class: "rs-area", rows: "4", placeholder: opts.placeholder || "Write a short, clear reason", "aria-label": "Reason" });
+    const area = h("textarea", { class: "rs-area", rows: "4", placeholder: opts.placeholder || "Write a short, clear reason", "aria-label": opts.label || "Reason" });
     const count = h("span", { class: "rs-count" }, "0");
-    const okBtn = h("button", { class: "ad-btn ad-btn-danger rs-ok", type: "button", disabled: "" }, opts.confirmText || "Confirm");
+    const okBtn = h("button", { class: "ad-btn " + (opts.tone === "brand" ? "ad-btn-brand" : "ad-btn-danger") + " rs-ok", type: "button", disabled: "" }, opts.confirmText || "Confirm");
     const noBtn = h("button", { class: "ad-btn ad-btn-line rs-cancel", type: "button" }, "Cancel");
     const chips = h("div", { class: "rs-chips" }, ...(opts.presets || []).map((t) =>
       h("button", { class: "rs-chip", type: "button", onclick: () => { area.value = t; sync(); area.focus(); } }, t)));
     const ctx = opts.context ? h("div", { class: "rs-ctx" }, opts.context) : null;
     const box = h("div", { class: "rs-box", role: "dialog", "aria-modal": "true", "aria-label": opts.title },
-      h("div", { class: "rs-ico", "aria-hidden": "true" }, "!"),
+      h("div", { class: "rs-ico" + (opts.tone === "brand" ? " rs-brand" : ""), "aria-hidden": "true" }, opts.icon || "!"),
       h("h2", { class: "rs-title" }, opts.title),
       h("p", { class: "rs-sub" }, opts.subtitle || ""),
       ctx,
       opts.presets && opts.presets.length ? h("div", { class: "rs-label" }, "Quick reasons") : null,
       opts.presets && opts.presets.length ? chips : null,
-      h("div", { class: "rs-label" }, "Reason", count),
+      h("div", { class: "rs-label" }, opts.label || "Reason", count),
       area,
-      h("div", { class: "rs-note" }, "The user sees this message in their Support chat in the app."),
+      h("div", { class: "rs-note" }, opts.note || "The user sees this message in their Support chat in the app."),
       h("div", { class: "rs-actions" }, noBtn, okBtn));
     const wrap = h("div", { class: "rs-overlay" }, box);
     function sync() {
@@ -1178,6 +1183,186 @@ async function rejectRefund(r) {
   } catch (e) {
     toast(e && e.message === "ALREADY_HANDLED" ? "This request was already decided" : friendlyError(e), true);
   } finally { refunding.delete(r.id); }
+}
+
+// ------------------------------------------------------------------ feedback from the app (Settings -> Send feedback)
+let feedbackList = [];
+let feedbackError = "";
+let feedbackFilter = "new";
+let feedbackCat = "all";
+const FB_CATS = { suggestion: "Suggestion", bug: "Problem", praise: "Praise", other: "Other" };
+const FB_RATE = ["", "Poor", "Fair", "Good", "Very good", "Excellent"];
+const feedbackStatus = (f) => f.status === "done" ? "done" : "new";
+
+async function loadFeedback() {
+  try {
+    const rs = await getDocs(collection(db, "feedback"));
+    feedbackList = rs.docs.map((d) => ({ id: d.id, ...d.data() }));
+    feedbackList.sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0));
+    feedbackError = "";
+  } catch (e) {
+    feedbackList = [];
+    feedbackError = /permission/i.test(String(e && (e.code || e.message))) ? "Feedback is not readable yet. Publish the latest Firestore rules (v30)." : friendlyError(e);
+  }
+}
+
+function starText(n) {
+  const k = Math.max(0, Math.min(5, Math.round(n || 0)));
+  return h("span", { class: "fb-stars", "aria-label": k + " out of 5 stars" }, "★".repeat(k), h("i", null, "★".repeat(5 - k)));
+}
+
+function feedbackStats() {
+  const rated = feedbackList.filter((f) => f.rating > 0);
+  const avg = rated.length ? rated.reduce((a, f) => a + f.rating, 0) / rated.length : 0;
+  const bars = [5, 4, 3, 2, 1].map((n) => {
+    const c = rated.filter((f) => f.rating === n).length;
+    const pct = rated.length ? Math.round(c * 100 / rated.length) : 0;
+    return h("div", { class: "fb-bar" }, h("span", null, n + "★"), h("div", { class: "fb-track" }, h("div", { class: "fb-fill", style: "width:" + pct + "%" })), h("em", null, String(c)));
+  });
+  const newN = feedbackList.filter((f) => feedbackStatus(f) === "new").length;
+  return h("div", { class: "ad-card ad-pad fb-stats" },
+    h("div", { class: "fb-big" },
+      h("b", null, rated.length ? avg.toFixed(1) : "—"),
+      starText(avg),
+      h("small", null, rated.length ? rated.length + (rated.length === 1 ? " rating" : " ratings") : "No ratings yet")),
+    h("div", { class: "fb-bars" }, ...bars),
+    h("div", { class: "fb-mini" },
+      h("div", null, h("b", null, String(feedbackList.length)), h("span", null, "Total")),
+      h("div", null, h("b", null, String(newN)), h("span", null, "To review")),
+      h("div", null, h("b", null, String(feedbackList.filter((f) => f.category === "bug").length)), h("span", null, "Problems"))));
+}
+
+function renderFeedback() {
+  const chips = $("reportChips");
+  chips.hidden = false;
+  const sdefs = [["new", "New"], ["done", "Handled"], ["all", "All"]];
+  const cdefs = [["all", "Any topic"], ["suggestion", "Suggestions"], ["bug", "Problems"], ["praise", "Praise"], ["other", "Other"]];
+  const byStatus = (f) => feedbackFilter === "all" || feedbackStatus(f) === feedbackFilter;
+  chips.replaceChildren(
+    ...sdefs.map(([k, label]) => {
+      const n = feedbackList.filter((f) => k === "all" || feedbackStatus(f) === k).length;
+      return h("button", { class: "ad-chip", role: "tab", "aria-selected": String(feedbackFilter === k), onclick: () => { feedbackFilter = k; shown = PAGE; renderFeedback(); } }, label + " (" + n + ")");
+    }),
+    h("span", { class: "fb-sep", "aria-hidden": "true" }),
+    ...cdefs.map(([k, label]) =>
+      h("button", { class: "ad-chip", role: "tab", "aria-selected": String(feedbackCat === k), onclick: () => { feedbackCat = k; shown = PAGE; renderFeedback(); } }, label)));
+  const rows = feedbackList.filter((f) => byStatus(f) && (feedbackCat === "all" || f.category === feedbackCat));
+  const nodes = rows.slice(0, shown).map(feedbackRow);
+  $("list").replaceChildren(...(feedbackList.length && !feedbackError ? [feedbackStats()] : []), ...nodes);
+  $("empty").textContent = feedbackError || "No feedback here.";
+  $("empty").hidden = rows.length > 0;
+  $("listSub").textContent = feedbackError || rows.length + (rows.length === 1 ? " message" : " messages");
+  $("search").hidden = true;
+  $("btnMore").hidden = rows.length <= shown;
+  $("btnMore").textContent = "Show more (" + (rows.length - shown) + " left)";
+}
+
+function feedbackRow(f) {
+  const st = feedbackStatus(f);
+  const u = users.get(f.uid) || { uid: f.uid, name: f.name };
+  return h("button", { class: "ad-row", type: "button", onclick: () => { cameFromApp = true; location.hash = "#/feedback/" + encodeURIComponent(f.id); } },
+    avatar(u),
+    h("div", { class: "ad-who" },
+      h("b", null, f.name || nameOf(u)),
+      h("span", { class: "fb-line" }, f.rating ? starText(f.rating) : null, f.rating ? " · " : "", FB_CATS[f.category] || "Other"),
+      h("span", { class: "fb-prev" }, f.message || "")),
+    h("div", { class: "ad-side" },
+      h("span", { class: "ad-badge " + (st === "new" ? "suspended" : "ok") }, st === "new" ? "New" : "Handled"),
+      h("small", null, ago(toDate(f.createdAt)))));
+}
+
+function openFeedbackDetail(id) {
+  $("detail").hidden = false;
+  document.body.style.overflow = "hidden";
+  $("detail").scrollTop = 0;
+  const f = feedbackList.find((x) => x.id === id);
+  if (!f) { $("detailTitle").textContent = "Feedback"; $("detailBody").replaceChildren(h("p", { class: "ad-muted", style: "padding:20px" }, "This feedback no longer exists.")); return; }
+  renderFeedbackDetail(f);
+}
+
+function backToFeedback() { closeDetail(); if (cameFromApp) history.back(); else go("feedback"); setTimeout(() => { menu(); if (current === "feedback") renderFeedback(); }, 0); }
+
+function renderFeedbackDetail(f) {
+  $("detailTitle").textContent = "Feedback";
+  const st = feedbackStatus(f);
+  const filed = toDate(f.createdAt);
+  const parts = [];
+  parts.push(h("div", { class: "ad-card ad-pad" },
+    h("div", { class: "fb-head" },
+      f.rating ? h("div", { class: "fb-rate" }, starText(f.rating), h("b", null, FB_RATE[f.rating] || "")) : h("div", { class: "ad-muted" }, "No rating given"),
+      h("span", { class: "ad-badge " + (st === "new" ? "suspended" : "ok") }, st === "new" ? "New" : "Handled")),
+    h("div", { class: "fb-topic" }, FB_CATS[f.category] || "Other"),
+    h("p", { class: "fb-msg" }, f.message || "")));
+  parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Details"), h("dl", { style: "margin:0" },
+    kv("Sent", filed ? fmt(filed) : "—"),
+    kv("App version", f.appVersion || "Not shared"),
+    kv("Device", f.device || "Not shared"),
+    kv("Android API", f.android != null ? String(f.android) : "Not shared"),
+    f.repliedAt ? kv("Replied", fmt(toDate(f.repliedAt)) + (f.repliedBy ? " · " + f.repliedBy : "")) : null)));
+  if (f.reply) parts.push(h("div", { class: "ad-card ad-pad" }, h("h3", { class: "ad-h2" }, "Your reply"), h("p", { class: "fb-msg", style: "margin:0" }, f.reply)));
+  parts.push(personCard("From", f.uid, f.name, f.username));
+  parts.push(h("div", { class: "ad-actions" },
+    h("button", { class: "ad-btn ad-btn-brand", type: "button", onclick: () => replyFeedback(f) }, f.reply ? "Reply again" : "Reply in Support chat"),
+    h("button", { class: "ad-btn ad-btn-line", type: "button", onclick: () => setFeedbackStatus(f, st === "new" ? "done" : "new") }, st === "new" ? "Mark as handled" : "Move back to New"),
+    h("button", { class: "ad-btn ad-btn-danger", type: "button", onclick: () => deleteFeedback(f) }, "Delete")));
+  $("detailBody").replaceChildren(...parts.filter(Boolean));
+}
+
+const fbBusy = new Set();
+
+async function setFeedbackStatus(f, status) {
+  if (fbBusy.has(f.id)) return;
+  fbBusy.add(f.id);
+  try {
+    await updateDoc(doc(db, "feedback", f.id), { status, handledBy: me.email || me.uid, handledAt: serverTimestamp() });
+    f.status = status;
+    toast(status === "done" ? "Marked as handled" : "Moved back to New");
+    if (feedbackFilter !== "all") feedbackFilter = status === "done" ? "new" : "done";
+    backToFeedback();
+    setTimeout(() => menu(), 0);
+  } catch (e) { toast(friendlyError(e), true); }
+  finally { fbBusy.delete(f.id); }
+}
+
+async function replyFeedback(f) {
+  const text = await askReason({
+    tone: "brand",
+    icon: "✉",
+    title: "Reply to " + (f.name || "this user"),
+    subtitle: "Your answer arrives in the user's Support chat inside the app.",
+    context: (f.rating ? f.rating + "★ · " : "") + (FB_CATS[f.category] || "Other") + " · “" + String(f.message || "").slice(0, 90) + (String(f.message || "").length > 90 ? "…" : "") + "”",
+    presets: ["Thank you for the feedback! We have noted it.", "Thanks for reporting this. We are looking into it.", "Great suggestion. We will consider it for an upcoming update."],
+    label: "Your reply",
+    placeholder: "Write your reply",
+    note: "This message is sent to the user's Support chat.",
+    confirmText: "Send reply"
+  });
+  if (text === null || fbBusy.has(f.id)) return;
+  fbBusy.add(f.id);
+  try {
+    const b = writeBatch(db);
+    b.set(doc(collection(db, "support_msgs")), { text, audience: "some", uids: [f.uid], ts: serverTimestamp(), by: me.uid, byEmail: me.email || "" });
+    b.update(doc(db, "feedback", f.id), { status: "done", reply: text, repliedAt: serverTimestamp(), repliedBy: me.email || me.uid, handledBy: me.email || me.uid, handledAt: serverTimestamp() });
+    await b.commit();
+    Object.assign(f, { status: "done", reply: text, repliedAt: new Date(), repliedBy: me.email || me.uid });
+    toast("Reply sent");
+    renderFeedbackDetail(f);
+    menu();
+  } catch (e) { toast(friendlyError(e), true); }
+  finally { fbBusy.delete(f.id); }
+}
+
+async function deleteFeedback(f) {
+  if (!confirm("Delete this feedback for good?")) return;
+  if (fbBusy.has(f.id)) return;
+  fbBusy.add(f.id);
+  try {
+    await deleteDoc(doc(db, "feedback", f.id));
+    feedbackList = feedbackList.filter((x) => x.id !== f.id);
+    toast("Feedback deleted");
+    backToFeedback();
+  } catch (e) { toast(friendlyError(e), true); }
+  finally { fbBusy.delete(f.id); }
 }
 
 // ------------------------------------------------------------------ app download (APK link on the public website)
@@ -1684,7 +1869,7 @@ function tabBlockedUsers(u, panel) {
 }
 
 const groupAv = (g, big) => avatar({ name: g.name || "Group", photoUrl: g.photoUrl || "" }, big);
-function openGroup(id) { cameFromApp = true; returnTab = "groups"; location.hash = "#/" + (current === "reports" || current === "plus" || current === "refunds" ? "users" : current) + "/g~" + encodeURIComponent(id); }
+function openGroup(id) { cameFromApp = true; returnTab = "groups"; location.hash = "#/" + (current === "reports" || current === "plus" || current === "refunds" || current === "feedback" ? "users" : current) + "/g~" + encodeURIComponent(id); }
 let returnTab = null;
 
 async function tabGroups(u, panel) {
